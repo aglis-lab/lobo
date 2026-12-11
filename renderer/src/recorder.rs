@@ -101,6 +101,35 @@ impl Renderer for Recorder<'_> {
     self.push_cmd(DrawCmd::StrokeCircle { center, radius, border }, raw);
   }
 
+  fn fill_polygon(&mut self, points: &[Offset], color: Color) {
+    if color.a == 0 || points.len() < 3 {
+      return;
+    }
+    let (x0, y0) = points.iter().fold((f32::MAX, f32::MAX), |(x, y), p| (x.min(p.x), y.min(p.y)));
+    let (x1, y1) = points.iter().fold((f32::MIN, f32::MIN), |(x, y), p| (x.max(p.x), y.max(p.y)));
+    let raw = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    self.push_cmd(DrawCmd::Polygon { points: Arc::from(points), color }, raw);
+  }
+
+  fn fill_path(&mut self, d: &str, origin: Offset, scale: f32, color: Color) {
+    if color.a == 0 || scale <= 0.0 {
+      return;
+    }
+    let Some(raw) = path_bounds(d, origin, scale) else { return };
+    let d = Arc::from(d);
+    self.push_cmd(DrawCmd::FillPath { d, origin, scale, color }, raw);
+  }
+
+  fn stroke_path(&mut self, d: &str, origin: Offset, scale: f32, border: Border) {
+    if border.color.a == 0 || border.width <= 0.0 || scale <= 0.0 {
+      return;
+    }
+    let Some(raw) = path_bounds(d, origin, scale) else { return };
+    let raw = raw.inflate(border.width * scale * 0.5);
+    let d = Arc::from(d);
+    self.push_cmd(DrawCmd::StrokePath { d, origin, scale, border }, raw);
+  }
+
   fn draw_text(&mut self, origin: Offset, text: &str, paint: &TextPaint) {
     if paint.color.a == 0 || text.is_empty() {
       return;
@@ -124,4 +153,17 @@ impl Renderer for Recorder<'_> {
   fn snap_rect(&self, rect: Rect) -> Rect {
     self.backend.snap_rect(rect)
   }
+}
+
+/// Canvas bounds of SVG path data `d` placed at `origin` and `scale`; `None` if it doesn't parse.
+fn path_bounds(d: &str, origin: Offset, scale: f32) -> Option<Rect> {
+  use kurbo::Shape;
+  let b = kurbo::BezPath::from_svg(d).ok()?.bounding_box();
+  let s = f64::from(scale);
+  Some(Rect::new(
+    origin.x + (b.x0 * s) as f32,
+    origin.y + (b.y0 * s) as f32,
+    (b.width() * s) as f32,
+    (b.height() * s) as f32,
+  ))
 }

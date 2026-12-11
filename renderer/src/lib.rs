@@ -11,7 +11,10 @@ mod scene;
 
 pub use cmd::{DisplayList, DrawCmd, Item, LayerId};
 pub use geometry::{HD_720, Offset, Rect, Size};
-pub use paint::{Border, BoxPaint, Color, IconData, TextPaint, ToggleColors, TrackColors};
+pub use paint::{
+  Border, BoxPaint, Color, ICON_FONT, ICON_FONT_FAMILY, IconData, TextPaint, ToggleColors,
+  TrackColors,
+};
 pub use recorder::Recorder;
 pub use scene::{Scene, SceneTimings};
 
@@ -39,6 +42,17 @@ pub trait Renderer {
   fn fill_circle(&mut self, center: Offset, radius: f32, color: Color);
 
   fn stroke_circle(&mut self, center: Offset, radius: f32, border: Border);
+
+  /// Fills the convex polygon through `points` (in order; fewer than three draws nothing).
+  fn fill_polygon(&mut self, points: &[Offset], color: Color);
+
+  /// Fills SVG path data `d` (nonzero rule): each point is scaled by `scale`, then moved by
+  /// `origin`. Invalid path data draws nothing.
+  fn fill_path(&mut self, d: &str, origin: Offset, scale: f32, color: Color);
+
+  /// Strokes SVG path data `d` with round caps and joins, placed like [`Renderer::fill_path`].
+  /// `border.width` is in path units, so it scales with the path.
+  fn stroke_path(&mut self, d: &str, origin: Offset, scale: f32, border: Border);
 
   /// Draws `text` on one line with its top-left at `origin`.
   fn draw_text(&mut self, origin: Offset, text: &str, paint: &TextPaint);

@@ -25,7 +25,8 @@ and `review` when asked to review a diff, doc or plan.
   implemented in `renderer` and `lobo`; `lobo::run(app, backend)` takes `&mut dyn Renderer`.
 - `renderer-cpu` implements `PixmapRenderer` backed by `vello_cpu` (with HiDPI scaling, a
   built-in 5×7 glyph renderer, and an interactive `winit` + `softbuffer` `gallery` example;
-  pass `--png` for headless export). `renderer-gpu` is still an empty placeholder.
+  pass `--png` for headless export). `renderer-gpu` implements `GpuRenderer` on `wgpu`; lobo's
+  `gpu` feature runs the window on it (`renderer-gpu/examples/editor`).
 - Confirm with `git log`, `git status` and the docs before assuming any of the above.
 
 ## Map
@@ -46,7 +47,7 @@ and `review` when asked to review a diff, doc or plan.
 | `lobo-macros/` | `ui!`, `#[derive(Widget)]`, `#[derive(Model)]` |
 | `renderer/` | `Renderer` trait, geometry, paint types, `DrawCmd`, `Recorder`, `Scene` |
 | `renderer-cpu/` | `PixmapRenderer` software RGBA backend via `vello_cpu`, plus interactive `gallery` GUI example |
-| `renderer-gpu/` | GPU backend crate, currently empty |
+| `renderer-gpu/` | `GpuRenderer` (`wgpu` SDF quads + glyph atlas), plus the `editor` example |
 | `docs/` | `renderer.md`, `retained-rendering.md`, `material-widgets.md`, `tickets.md` |
 
 ## How it works, in five lines

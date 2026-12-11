@@ -15,6 +15,9 @@ pub enum DrawCmd {
   Line { from: Offset, to: Offset, color: Color, width: f32 },
   FillCircle { center: Offset, radius: f32, color: Color },
   StrokeCircle { center: Offset, radius: f32, border: Border },
+  Polygon { points: Arc<[Offset]>, color: Color },
+  FillPath { d: Arc<str>, origin: Offset, scale: f32, color: Color },
+  StrokePath { d: Arc<str>, origin: Offset, scale: f32, border: Border },
   Text { origin: Offset, text: Arc<str>, paint: TextPaint },
   PushClip(Rect),
   PopClip,
@@ -31,6 +34,11 @@ impl DrawCmd {
       DrawCmd::FillCircle { center, radius, color } => r.fill_circle(*center, *radius, *color),
       DrawCmd::StrokeCircle { center, radius, border } => {
         r.stroke_circle(*center, *radius, *border)
+      }
+      DrawCmd::Polygon { points, color } => r.fill_polygon(points, *color),
+      DrawCmd::FillPath { d, origin, scale, color } => r.fill_path(d, *origin, *scale, *color),
+      DrawCmd::StrokePath { d, origin, scale, border } => {
+        r.stroke_path(d, *origin, *scale, *border)
       }
       DrawCmd::Text { origin, text, paint } => r.draw_text(*origin, text, paint),
       DrawCmd::PushClip(rect) => r.push_clip(*rect),

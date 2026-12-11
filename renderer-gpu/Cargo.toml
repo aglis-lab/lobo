@@ -5,3 +5,13 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+parley = "0.13"
+pollster = "1"
+renderer = { path = "../renderer" }
+swash = "0.2"
+wgpu = "30"
+
+[dev-dependencies]
+lobo = { path = "..", features = ["gpu"] }
+png = "0.18"

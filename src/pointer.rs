@@ -288,9 +288,11 @@ struct GestureState {
   region_id: Option<u64>,
   pressed: bool,
   hovered: bool,
+  /// Pointer position at the press or the last drag update.
+  last: Offset,
 }
 
-/// Detects pointer taps and hover on its `child` (Flutter's `GestureDetector`).
+/// Detects pointer taps, hover, drags and scrolling on its `child` (Flutter's `GestureDetector`).
 #[derive(Widget)]
 #[non_exhaustive]
 pub struct GestureDetector {
@@ -298,6 +300,13 @@ pub struct GestureDetector {
   pub on_tap: Option<Callback>,
   #[widget(optional)]
   pub on_hover: Option<ValueChanged<bool>>,
+  /// Pointer movement since the last update, while the primary button is held after a
+  /// press on the child (Flutter's `onPanUpdate` delta). It follows the pointer outside.
+  #[widget(optional)]
+  pub on_drag: Option<ValueChanged<Offset>>,
+  /// Scroll-wheel delta over the child in logical pixels (positive = scroll down).
+  #[widget(optional)]
+  pub on_scroll: Option<ValueChanged<f32>>,
   pub child: Widget,
 }
 
@@ -318,13 +327,17 @@ impl Element for GestureDetector {
     };
     let on_tap = self.on_tap.clone();
     let on_hover = self.on_hover.clone();
+    let on_drag = self.on_drag.clone();
+    let on_scroll = self.on_scroll.clone();
     let state_cb = state.clone();
     cx.register_pointer(
       id,
       Rc::new(move |ev: &PointerEvent, rect: Rect| match ev {
-        PointerEvent::Down { button: PointerButton::Primary, .. } => {
-          if on_tap.is_some() {
-            state_cb.borrow_mut().pressed = true;
+        PointerEvent::Down { pos, button: PointerButton::Primary } => {
+          if on_tap.is_some() || on_drag.is_some() {
+            let mut st = state_cb.borrow_mut();
+            st.pressed = true;
+            st.last = *pos;
             true
           } else {
             false
@@ -341,7 +354,18 @@ impl Element for GestureDetector {
             false
           }
         }
-        PointerEvent::Move(_) => {
+        PointerEvent::Move(pos) => {
+          if let Some(cb) = &on_drag {
+            let delta = {
+              let mut st = state_cb.borrow_mut();
+              let last = std::mem::replace(&mut st.last, *pos);
+              st.pressed.then_some(*pos - last)
+            };
+            if let Some(delta) = delta {
+              cb.call(delta);
+              return true;
+            }
+          }
           if let Some(cb) = &on_hover {
             let mut st = state_cb.borrow_mut();
             if !st.hovered {
@@ -351,6 +375,13 @@ impl Element for GestureDetector {
           }
           false
         }
+        PointerEvent::Scroll { delta_y, .. } => match &on_scroll {
+          Some(cb) => {
+            cb.call(*delta_y);
+            true
+          }
+          None => false,
+        },
         _ => false,
       }),
     );

@@ -4,7 +4,7 @@
 //! composite the frame straight from unified GPU memory with zero `CGImage`
 //! creation, zero CoreAnimation CPU copy/swizzle, and zero per-frame allocations.
 
-#![cfg(all(feature = "cpu", target_os = "macos"))]
+#![cfg(all(feature = "cpu", not(feature = "gpu"), target_os = "macos"))]
 
 use std::ffi::c_void;
 use std::ptr;

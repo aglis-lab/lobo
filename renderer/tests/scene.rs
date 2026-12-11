@@ -32,6 +32,9 @@ impl Renderer for Spy {
   fn draw_line(&mut self, _: Offset, _: Offset, _: Color, _: f32) {}
   fn fill_circle(&mut self, _: Offset, _: f32, _: Color) {}
   fn stroke_circle(&mut self, _: Offset, _: f32, _: Border) {}
+  fn fill_polygon(&mut self, _: &[Offset], _: Color) {}
+  fn fill_path(&mut self, _: &str, _: Offset, _: f32, _: Color) {}
+  fn stroke_path(&mut self, _: &str, _: Offset, _: f32, _: Border) {}
   fn draw_text(&mut self, _: Offset, _: &str, _: &TextPaint) {}
   fn push_clip(&mut self, _: Rect) {}
   fn pop_clip(&mut self) {}
@@ -282,4 +285,18 @@ fn overlays_draw_after_the_whole_tree_and_clips_prune_empty_commands() {
     .position(|c| matches!(c, DrawCmd::FillRect { color, .. } if *color == Color::RED))
     .unwrap();
   assert!(blue_pos < red_pos);
+}
+
+#[test]
+fn recorder_bounds_paths_by_their_stroke_and_skips_invalid_data() {
+  let spy = Spy::new(100.0, 100.0);
+  let list = record(&spy, |r| {
+    r.stroke_path("M0 0H10", Offset::new(5.0, 5.0), 2.0, Border::new(Color::RED, 2.0));
+    r.fill_path("not a path", Offset::ZERO, 1.0, Color::RED);
+  });
+  assert_eq!(list.len(), 1);
+  // 20 px long at y = 5, 4 px of stroke, plus the 1 px anti-aliasing pad.
+  assert!(
+    matches!(&list[0], Item::Cmd(DrawCmd::StrokePath { .. }, b) if *b == Rect::new(2.0, 2.0, 26.0, 6.0))
+  );
 }

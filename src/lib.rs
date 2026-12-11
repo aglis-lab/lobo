@@ -10,7 +10,7 @@ pub mod layout;
 pub mod material;
 mod perf;
 pub mod pointer;
-#[cfg(all(feature = "cpu", target_os = "macos"))]
+#[cfg(all(feature = "cpu", not(feature = "gpu"), target_os = "macos"))]
 mod present;
 mod provider;
 mod render;

@@ -62,6 +62,9 @@ impl Color {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextPaint {
   pub color: Color,
+  /// Font family registered with the backend (e.g. [`ICON_FONT_FAMILY`]); `None` is the
+  /// system UI font.
+  pub family: Option<&'static str>,
   /// Font size in logical pixels.
   pub size: f32,
   pub bold: bool,
@@ -71,16 +74,32 @@ pub struct TextPaint {
 
 impl Default for TextPaint {
   fn default() -> Self {
-    TextPaint { color: Color::BLACK, size: 14.0, bold: false, italic: false, underline: false }
+    TextPaint {
+      color: Color::BLACK,
+      family: None,
+      size: 14.0,
+      bold: false,
+      italic: false,
+      underline: false,
+    }
   }
 }
 
-/// A Material icon. `name` is the Material Symbols name (for a font-based backend);
-/// `glyph` is a single-width Unicode stand-in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct IconData {
-  pub name: &'static str,
-  pub glyph: char,
+/// The bundled icon font ([Lucide](https://lucide.dev), ISC, subset to lobo's `Icons`).
+/// Every backend registers it, so [`IconData::Font`] glyphs draw everywhere.
+pub const ICON_FONT: &[u8] = include_bytes!("../assets/lucide.ttf");
+
+/// Family name of [`ICON_FONT`], for [`TextPaint::family`].
+pub const ICON_FONT_FAMILY: &str = "lucide";
+
+/// An icon: a glyph of the bundled icon font, or SVG path data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IconData {
+  /// A code point of [`ICON_FONT`], drawn as text.
+  Font(char),
+  /// SVG path data on a `size` x `size` grid (its `viewBox`). With `stroke`, the path is
+  /// stroked that wide (in grid units) with round caps and joins, like Lucide; without, filled.
+  Path { d: &'static str, size: f32, stroke: Option<f32> },
 }
 
 /// An outline: `Border { color: Color::RED, width: 1.0 }`.

@@ -29,11 +29,25 @@ pub fn draw_box(r: &mut dyn Renderer, rect: Rect, paint: &BoxPaint) {
 
 /// Draws `icon` centered in `rect`.
 pub fn draw_icon(r: &mut dyn Renderer, rect: Rect, icon: IconData, color: Color) {
-  let paint = TextPaint { color, size: rect.height.min(rect.width), ..TextPaint::default() };
-  let mut buf = [0u8; 4];
-  let glyph = icon.glyph.encode_utf8(&mut buf);
-  let size = r.measure_text(glyph, &paint);
-  r.draw_text(rect.center_rect(size).origin(), glyph, &paint);
+  let side = rect.height.min(rect.width);
+  match icon {
+    IconData::Font(ch) => {
+      let paint =
+        TextPaint { color, size: side, family: Some(ICON_FONT_FAMILY), ..TextPaint::default() };
+      let mut buf = [0u8; 4];
+      let glyph = ch.encode_utf8(&mut buf);
+      let size = r.measure_text(glyph, &paint);
+      r.draw_text(rect.center_rect(size).origin(), glyph, &paint);
+    }
+    IconData::Path { d, size, stroke } => {
+      let origin = rect.center_rect(Size::new(side, side)).origin();
+      let scale = side / size;
+      match stroke {
+        Some(width) => r.stroke_path(d, origin, scale, Border::new(color, width)),
+        None => r.fill_path(d, origin, scale, color),
+      }
+    }
+  }
 }
 
 /// Checkbox centered in `rect` (shadcn/ui 16 px rounded-sm box).

@@ -115,6 +115,9 @@ impl Renderer for NullRenderer {
   fn draw_line(&mut self, _: Offset, _: Offset, _: Color, _: f32) {}
   fn fill_circle(&mut self, _: Offset, _: f32, _: Color) {}
   fn stroke_circle(&mut self, _: Offset, _: f32, _: Border) {}
+  fn fill_polygon(&mut self, _: &[Offset], _: Color) {}
+  fn fill_path(&mut self, _: &str, _: Offset, _: f32, _: Color) {}
+  fn stroke_path(&mut self, _: &str, _: Offset, _: f32, _: Border) {}
   fn draw_text(&mut self, _: Offset, _: &str, _: &TextPaint) {}
   fn push_clip(&mut self, _: Rect) {}
   fn pop_clip(&mut self) {}

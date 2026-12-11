@@ -379,6 +379,18 @@ impl Renderer for PixmapRenderer {
     self.run_immediate(DrawCmd::StrokeCircle { center, radius, border });
   }
 
+  fn fill_polygon(&mut self, points: &[Offset], color: Color) {
+    self.run_immediate(DrawCmd::Polygon { points: points.into(), color });
+  }
+
+  fn fill_path(&mut self, d: &str, origin: Offset, scale: f32, color: Color) {
+    self.run_immediate(DrawCmd::FillPath { d: d.into(), origin, scale, color });
+  }
+
+  fn stroke_path(&mut self, d: &str, origin: Offset, scale: f32, border: Border) {
+    self.run_immediate(DrawCmd::StrokePath { d: d.into(), origin, scale, border });
+  }
+
   fn draw_text(&mut self, origin: Offset, text: &str, paint: &TextPaint) {
     self.run_immediate(DrawCmd::Text { origin, text: text.into(), paint: paint.clone() });
   }
@@ -492,6 +504,33 @@ fn apply_cmd(
       ctx.set_stroke(Stroke::new(f64::from(border.width)));
       ctx.stroke_path(&path);
     }
+    DrawCmd::Polygon { points, color } => {
+      if color.a == 0 || points.len() < 3 {
+        return;
+      }
+      let mut path = BezPath::new();
+      path.move_to((f64::from(points[0].x), f64::from(points[0].y)));
+      for p in &points[1..] {
+        path.line_to((f64::from(p.x), f64::from(p.y)));
+      }
+      path.close_path();
+      ctx.set_paint(to_paint(*color));
+      ctx.fill_path(&path);
+    }
+    DrawCmd::FillPath { d, origin, scale, color } => {
+      if let Some(path) = placed_path(d, *origin, *scale) {
+        ctx.set_paint(to_paint(*color));
+        ctx.fill_path(&path);
+      }
+    }
+    DrawCmd::StrokePath { d, origin, scale, border } => {
+      if let Some(path) = placed_path(d, *origin, *scale) {
+        let width = f64::from(border.width * scale);
+        ctx.set_paint(to_paint(border.color));
+        ctx.set_stroke(Stroke::new(width).with_caps(Cap::Round).with_join(Join::Round));
+        ctx.stroke_path(&path);
+      }
+    }
     DrawCmd::Text { origin, text, paint } => {
       text_engine.draw_text(ctx, resources, *origin, text, paint, scale);
     }
@@ -512,6 +551,14 @@ fn apply_cmd(
       }
     }
   }
+}
+
+/// SVG path data `d` scaled by `scale` and moved to `origin`; `None` if it doesn't parse.
+fn placed_path(d: &str, origin: Offset, scale: f32) -> Option<BezPath> {
+  let mut path = BezPath::from_svg(d).ok()?;
+  let at = Affine::translate((f64::from(origin.x), f64::from(origin.y)));
+  path.apply_affine(at * Affine::scale(f64::from(scale)));
+  Some(path)
 }
 
 fn premul_over(src: PremulRgba8, dst: PremulRgba8) -> PremulRgba8 {

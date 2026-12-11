@@ -46,6 +46,7 @@ impl TextStyle {
   pub fn resolve(&self, theme: &ThemeData) -> TextPaint {
     TextPaint {
       color: self.color.unwrap_or(theme.color_scheme.on_surface),
+      family: None,
       size: if self.size > 0.0 { self.size } else { 14.0 },
       bold: self.bold.unwrap_or(false),
       italic: self.italic.unwrap_or(false),

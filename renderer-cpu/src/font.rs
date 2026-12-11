@@ -6,7 +6,7 @@ use parley::{
   FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, GenericFamily, Layout,
   LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty,
 };
-use renderer::{Color, Offset, Size, TextPaint};
+use renderer::{Color, ICON_FONT, ICON_FONT_FAMILY, Offset, Size, TextPaint};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::Affine;
 use vello_cpu::{Glyph, RenderContext, Resources};
@@ -29,6 +29,7 @@ const DEFAULT_FONT_FAMILIES: &[FontFamilyName<'static>] = &[
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
   text: String,
+  family: Option<&'static str>,
   size_bits: u32,
   scale_bits: u32,
   bold: bool,
@@ -44,11 +45,9 @@ pub(crate) struct TextEngine {
 
 impl TextEngine {
   pub(crate) fn new() -> Self {
-    TextEngine {
-      font_cx: FontContext::new(),
-      layout_cx: LayoutContext::new(),
-      cache: HashMap::new(),
-    }
+    let mut font_cx = FontContext::new();
+    font_cx.collection.register_fonts(ICON_FONT.to_vec().into(), None);
+    TextEngine { font_cx, layout_cx: LayoutContext::new(), cache: HashMap::new() }
   }
 
   /// Registers a custom font (TTF/OTF/TTC) with the engine and clears cached layouts.
@@ -61,6 +60,7 @@ impl TextEngine {
     let size = paint.size.max(1.0);
     let key = CacheKey {
       text: text.to_owned(),
+      family: paint.family,
       size_bits: size.to_bits(),
       scale_bits: scale.to_bits(),
       bold: paint.bold,
@@ -74,9 +74,11 @@ impl TextEngine {
     }
 
     let mut builder = self.layout_cx.ranged_builder(&mut self.font_cx, text, scale, true);
-    builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
-      DEFAULT_FONT_FAMILIES,
-    ))));
+    let family = match paint.family {
+      Some(name) => FontFamily::Single(FontFamilyName::Named(Cow::Borrowed(name))),
+      None => FontFamily::List(Cow::Borrowed(DEFAULT_FONT_FAMILIES)),
+    };
+    builder.push_default(StyleProperty::FontFamily(family));
     builder.push_default(StyleProperty::FontSize(size));
     builder.push_default(StyleProperty::LineHeight(LineHeight::NORMAL));
     if paint.bold {
@@ -128,6 +130,9 @@ impl TextEngine {
       return;
     }
     let layout = self.layout(text, paint, scale);
+    // The icon font has no hinting instructions; the autohinter would bend icons toward
+    // text metrics, so only text is hinted.
+    let hint = paint.family != Some(ICON_FONT_FAMILY);
     let ox = f64::from((origin.x * scale).round());
     let oy = f64::from((origin.y * scale).round());
 
@@ -157,7 +162,7 @@ impl TextEngine {
         let mut builder = ctx
           .glyph_run(resources, font)
           .font_size(font_size)
-          .hint(true)
+          .hint(hint)
           .normalized_coords(&normalized_coords);
         if let Some(xform) = glyph_xform {
           builder = builder.glyph_transform(xform);
@@ -172,7 +177,7 @@ impl TextEngine {
           let mut dec = ctx
             .glyph_run(resources, font)
             .font_size(font_size)
-            .hint(true)
+            .hint(hint)
             .normalized_coords(&normalized_coords);
           if let Some(xform) = glyph_xform {
             dec = dec.glyph_transform(xform);

@@ -14,6 +14,8 @@ cpu = [
   "dep:objc2",
   "dep:objc2-quartz-core",
 ]
+# Runs the window on `renderer-gpu` (wgpu), also when `cpu` is on; `App::render_png` stays CPU.
+gpu = ["dep:renderer-gpu", "dep:winit"]
 
 [dependencies]
 anim = { path = "anim" }
@@ -24,6 +26,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 lobo-macros = { path = "lobo-macros" }
 renderer = { path = "renderer" }
 renderer-cpu = { path = "renderer-cpu", optional = true }
+renderer-gpu = { path = "renderer-gpu", optional = true }
 winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 raw-window-handle = { version = "0.6", optional = true }

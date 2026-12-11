@@ -5,3 +5,5 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+# SVG path parsing, for path bounds.
+kurbo = "0.13"

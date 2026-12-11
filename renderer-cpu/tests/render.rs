@@ -549,3 +549,38 @@ fn declarative_animated_value_spring_and_max_fps() {
   let dmg = node.present(&mut scene, &mut r);
   assert!(dmg.is_some());
 }
+
+#[test]
+fn fill_polygon_covers_inside_and_leaves_outside() {
+  let mut r = PixmapRenderer::new(40, 40);
+  r.clear(Color::WHITE);
+  let tri = [Offset::new(0.0, 0.0), Offset::new(40.0, 0.0), Offset::new(0.0, 40.0)];
+  r.fill_polygon(&tri, Color::RED);
+  assert_eq!(r.pixel(5, 5), [0xF4, 0x43, 0x36, 255]);
+  assert_eq!(r.pixel(35, 35), [255, 255, 255, 255]);
+}
+
+#[test]
+fn paths_fill_and_stroke_in_path_units_at_hidpi() {
+  let mut r = PixmapRenderer::with_scale(40.0, 40.0, 2.0);
+  r.fill_path("M0 0H10V10H0Z", Offset::new(2.0, 2.0), 2.0, Color::RED);
+  r.stroke_path("M0 0H10", Offset::new(5.0, 30.0), 2.0, Border::new(Color::RED, 2.0));
+  assert_eq!(r.pixel(24, 24), [0xF4, 0x43, 0x36, 255]);
+  assert_eq!(r.pixel(46, 46), [0; 4]);
+  assert_eq!(r.pixel(30, 59), [0xF4, 0x43, 0x36, 255]);
+  assert_eq!(r.pixel(30, 66), [0; 4]);
+}
+
+#[test]
+fn font_and_path_icons_draw_inside_their_rect() {
+  let mut r = PixmapRenderer::new(60, 30);
+  draw_icon(&mut r, Rect::new(0.0, 0.0, 24.0, 24.0), Icons::ADD, Color::RED);
+  draw_icon(&mut r, Rect::new(30.0, 0.0, 24.0, 24.0), Icons::STAR, Color::RED);
+  let alpha = |x, y| r.pixel(x, y)[3];
+  // The plus (a font glyph): ink at its centre and along its bar, none in the corner.
+  assert!(alpha(12, 12) > 128 && alpha(12, 7) > 128);
+  assert_eq!(alpha(3, 3), 0);
+  // The filled star (a path): ink at its centre, none below it.
+  assert!(alpha(42, 13) > 128);
+  assert_eq!(alpha(42, 28), 0);
+}

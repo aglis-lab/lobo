@@ -36,8 +36,8 @@ and `review` when asked to review a diff, doc or plan.
 
 | Path | What |
 | --- | --- |
-| `src/` | Top-level `lobo` public crate: re-exports `lobo-core` + desktop `runner`, `RenderThread`, `present`, `clipboard`, `desktop_a11y`, `web` + `web_a11y`, `android`, `ffi` |
-| `lobo-core/src/` | Pure headless core: `engine`, `executor`, `widget`, `basic`, `scroll`, `scroll_widgets`, `anchor_scroll/`, `virtual_list`, `image`, `widgets_extra`, `navigator`, `overlay`, `media_query`, `accessibility`, `text_edit`, `clipboard`, `theme`, `tree`, `signal`, `layout`, `material/` |
+| `src/` | Top-level `lobo` public crate: re-exports `lobo-core` + desktop `runner` (+ `secondary` windows), `RenderThread`, `present`, `clipboard`, `desktop_a11y`, `web` + `web_a11y`, `android`, `ffi` |
+| `lobo-core/src/` | Pure headless core: `engine`, `executor`, `widget`, `basic`, `scroll`, `scroll_widgets`, `anchor_scroll/`, `virtual_list`, `image`, `widgets_extra`, `drag`, `window`, `dock/` (dockable panels, docs/docking.md), `navigator`, `overlay`, `media_query`, `accessibility`, `text_edit`, `clipboard`, `theme`, `tree`, `signal`, `layout`, `material/` |
 | `examples/`, `tests/` | Runnable GUI & headless examples (`gallery`, `editor`, `variable_list`, `bench_*`) and full-stack integration tests |
 | `lobo-macros/` | `ui!`, `#[derive(Widget)]`, `#[derive(Model)]` |
 | `anim/` | `lobo-anim`: curves, tweens, springs, looping phases |

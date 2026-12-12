@@ -237,6 +237,11 @@ thread_local! {
   static HERO_RECTS: RefCell<HashMap<String, Rect>> = RefCell::new(HashMap::new());
 }
 
+/// Exchanges this window's hero rects with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut HashMap<String, Rect>) {
+  HERO_RECTS.with(|h| std::mem::swap(&mut *h.borrow_mut(), other));
+}
+
 #[derive(Default)]
 struct HeroState {
   from_rect: Option<Rect>,

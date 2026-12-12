@@ -1,11 +1,13 @@
 //! Window chrome: the menu bar, the toolbar (tools, play controls) and the status bar.
 
+use lobo::dock::DockController;
 use lobo::*;
 
+use crate::dock::PRESETS;
 use crate::icons::icon;
 use crate::{
   ACCENT, BORDER, DIM, EditorState, MUTED, PANEL, SELECTED, STATUS, TEXT, Tool, bold, chip_button,
-  gap, icon_button, say, status_dropdown, tap, txt, vsep,
+  dropdown, gap, icon_button, say, status_dropdown, tap, txt, vsep,
 };
 
 /// Menu bar menus: (name, status prefix, items).
@@ -14,16 +16,20 @@ const MENUS: [(&str, &str, &[&str]); 6] = [
   ("Edit", "Edit › ", &["Undo", "Redo", "Select All", "Preferences..."]),
   ("GameObject", "GameObject › ", &["Create Empty", "3D Object", "Light", "Camera"]),
   ("Component", "Component › ", &["Mesh", "Physics", "Audio", "Rendering"]),
-  ("Window", "Window › ", &["Hierarchy", "Inspector", "Project", "Console"]),
+  ("Window", "Window › ", &WINDOW),
   ("Help", "Help › ", &["About GameEngine", "Manual", "Check for Updates"]),
 ];
 
 const LAYERS: [&str; 4] = ["Everything", "Default", "UI", "Water"];
-const LAYOUTS: [&str; 5] = ["Default", "2 by 3", "4 Split", "Tall", "Wide"];
+
+/// The Window menu: open (or show) a panel, or reset the layout.
+const WINDOW: [&str; 6] = ["Scene", "Hierarchy", "Inspector", "Project", "Console", "Reset Layout"];
+const WINDOW_PANELS: [&str; 5] = ["scene", "hierarchy", "inspector", "assets", "console"];
 
 #[derive(Widget)]
 pub struct MenuBar {
   pub state: EditorState,
+  pub dock: DockController,
 }
 
 impl Element for MenuBar {
@@ -43,7 +49,15 @@ impl Element for MenuBar {
         color: open.then_some(PANEL),
         child: txt(name, 14.5, if open { TEXT } else { MUTED }),
       });
-      kids.push(status_dropdown(s, name, label, prefix, items));
+      if name == "Window" {
+        let dock = self.dock.clone();
+        kids.push(dropdown(s, name, label, items, move |i| match WINDOW_PANELS.get(i) {
+          Some(kind) => dock.focus(*kind),
+          None => dock.reset_layout(),
+        }));
+      } else {
+        kids.push(status_dropdown(s, name, label, prefix, items));
+      }
     }
     kids.push(ui!(Spacer {}));
     kids.push(icon_button(Icons::FILE, MUTED, false, say(s, "Release notes: GameEngine 2024.1")));
@@ -66,6 +80,7 @@ impl Element for MenuBar {
 #[derive(Widget)]
 pub struct Toolbar {
   pub state: EditorState,
+  pub dock: DockController,
 }
 
 impl Element for Toolbar {
@@ -86,8 +101,12 @@ impl Element for Toolbar {
     });
     let layers = chip_button(Some(Icons::LAYERS), "Layers", PANEL, true);
     let layers = status_dropdown(s, "layers", layers, "Visible layers: ", &LAYERS);
-    let layout = chip_button(Some(Icons::MONITOR), "Default", PANEL, true);
-    let layout = status_dropdown(s, "layout", layout, "Layout: ", &LAYOUTS);
+    let layout = chip_button(Some(Icons::MONITOR), "Layout", PANEL, true);
+    let (dock, status) = (self.dock.clone(), s.status.clone());
+    let layout = dropdown(s, "layout", layout, &PRESETS, move |i| {
+      dock.load_preset(PRESETS[i]);
+      status.set(format!("Layout: {}", PRESETS[i]));
+    });
     let right = ui!(Row {
       main_axis_size: MainAxisSize::Min,
       cross_axis_alignment: CrossAxisAlignment::Center,

@@ -35,6 +35,12 @@ pub enum AccessibilityRole {
   Switch,
   Slider,
   Tab,
+  /// A row of `Tab`s.
+  TabList,
+  /// The content shown for the selected `Tab`.
+  TabPanel,
+  /// A divider between two panes; its value is the position (e.g. a percentage).
+  Separator,
   ListItem,
   Dialog,
   Image,
@@ -58,6 +64,9 @@ impl AccessibilityRole {
       AccessibilityRole::Switch => "switch",
       AccessibilityRole::Slider => "slider",
       AccessibilityRole::Tab => "tab",
+      AccessibilityRole::TabList => "tablist",
+      AccessibilityRole::TabPanel => "tabpanel",
+      AccessibilityRole::Separator => "separator",
       AccessibilityRole::ListItem => "listitem",
       AccessibilityRole::Dialog => "dialog",
       AccessibilityRole::Image => "img",
@@ -251,13 +260,18 @@ pub(crate) struct RegisteredSemantics {
 }
 
 #[derive(Default)]
-struct A11yFrameState {
+pub(crate) struct A11yFrameState {
   nodes: Vec<RegisteredSemantics>,
   handlers: HashMap<SemanticsId, SemanticsActionHandler>,
 }
 
 thread_local! {
   static A11Y_STATE: RefCell<A11yFrameState> = RefCell::new(A11yFrameState::default());
+}
+
+/// Exchanges this window's semantics with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut A11yFrameState) {
+  A11Y_STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
 }
 
 pub(crate) fn begin_frame() {

@@ -465,11 +465,39 @@ impl PaintCx<'_> {
 
   /// Registers a custom pointer hit-test region clipped to the active viewport clip.
   pub(crate) fn register_pointer(&mut self, id: u64, handler: PointerCallback) {
-    let hit = self.clipped_rect();
+    let rect = self.rect;
+    self.register_region(id, rect, None, handler);
+  }
+
+  /// Listens to pointer events over `rect` (clipped like the widget), above everything
+  /// painted so far, like a [`PointerListener`](crate::PointerListener) there: `handler`
+  /// gets the event and `rect` and returns whether it handled it (a handled primary press
+  /// captures the pointer). `slot` tells this widget's regions apart across frames, so a
+  /// captured drag keeps going; `cursor` shows while the pointer is over `rect`.
+  pub fn listen_pointer(
+    &mut self,
+    slot: u16,
+    rect: Rect,
+    cursor: Option<crate::app::CursorIcon>,
+    handler: PointerCallback,
+  ) {
+    // Ids apart from `pointer::alloc_region_id`'s small counter values.
+    let id = (1 << 63) | (self.layer_id.0 << 16) | u64::from(slot);
+    self.register_region(id, rect, cursor, handler);
+  }
+
+  pub(crate) fn register_region(
+    &mut self,
+    id: u64,
+    rect: Rect,
+    cursor: Option<crate::app::CursorIcon>,
+    handler: PointerCallback,
+  ) {
+    let hit = self.clip.map_or(rect, |c| rect.intersect(&c));
     if hit.is_empty() {
       return;
     }
-    let region = PointerRegion { id, rect: hit, handler };
+    let region = PointerRegion { id, rect: hit, handler, cursor };
     pointer::register_region(region.clone());
     self.events.push(WalkEvent::Pointer(region));
   }
@@ -498,12 +526,12 @@ impl PaintCx<'_> {
   }
 
   /// Registers a drag-and-drop target clipped to the active viewport clip.
-  pub(crate) fn register_drop_target(&mut self, handler: crate::widgets_extra::DropHandler) {
+  pub(crate) fn register_drop_target(&mut self, handler: crate::drag::DropHandler) {
     let hit = self.clipped_rect();
     if hit.is_empty() {
       return;
     }
-    crate::widgets_extra::register_drop_target(hit, handler.clone());
+    crate::drag::register_target(hit, handler.clone());
     self.events.push(WalkEvent::DropTarget(hit, handler));
   }
 
@@ -540,7 +568,7 @@ pub mod focus {
   use crate::global_events;
 
   #[derive(Default)]
-  struct State {
+  pub(crate) struct State {
     entries: Vec<(String, Rect)>,
     current: Option<usize>,
     /// Start index in `entries` of the topmost active modal scope (0 when no modal is open).
@@ -553,6 +581,11 @@ pub mod focus {
 
   thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+  }
+
+  /// Exchanges this window's Tab order with `other` (see `window`).
+  pub(crate) fn swap_window_state(other: &mut State) {
+    STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
   }
 
   pub(crate) fn begin_frame() {

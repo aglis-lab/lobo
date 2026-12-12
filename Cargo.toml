@@ -120,6 +120,10 @@ name = "variable_list"
 required-features = ["cpu"]
 
 [[example]]
+name = "dock_demo"
+required-features = ["cpu"]
+
+[[example]]
 name = "editor"
 path = "examples/editor/main.rs"
 required-features = ["gpu"]
@@ -129,11 +133,19 @@ name = "cpu_render"
 required-features = ["embedded-cpu"]
 
 [[test]]
+name = "dock_render"
+required-features = ["embedded-cpu"]
+
+[[test]]
 name = "cpu_retained"
 required-features = ["embedded-cpu"]
 
 [[test]]
 name = "engine_and_render_thread"
+required-features = ["cpu"]
+
+[[test]]
+name = "windows"
 required-features = ["cpu"]
 
 [[test]]

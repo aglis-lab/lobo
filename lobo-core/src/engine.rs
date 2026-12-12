@@ -73,6 +73,8 @@ pub struct EngineTick {
 /// Owns the retained widget [`Node`] tree, [`Scene`], [`PerfLayer`], UI-thread [`UiExecutor`],
 /// and UI-side [`ViewportMeasurer`]. Never names a windowing library or pixel backend.
 pub struct Engine {
+  /// Which window state is this engine's (see `window`).
+  id: u64,
   root: Rc<Node>,
   scene: Scene,
   perf: PerfLayer,
@@ -96,6 +98,9 @@ impl Engine {
     overlay_measurer: Box<dyn ViewportMeasurer>,
     wake: impl Fn() + Send + Sync + 'static,
   ) -> Result<Self, String> {
+    let id = crate::window::new_engine_id();
+    crate::window::activate(id);
+    LIVE_ENGINES.with(|n| n.set(n.get() + 1));
     let wake_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
     let exec_wake = Arc::clone(&wake_arc);
     let mut executor = UiExecutor::new(move || exec_wake())?;
@@ -120,6 +125,7 @@ impl Engine {
     let _ = overlay_measurer;
 
     let mut engine = Engine {
+      id,
       root,
       scene: Scene::new(),
       perf: PerfLayer::new(),
@@ -139,16 +145,19 @@ impl Engine {
 
   /// Logical viewport size currently configured on the UI measurer.
   pub fn size(&self) -> Size {
+    crate::window::activate(self.id);
     self.measurer.size()
   }
 
   /// HiDPI scale factor currently configured on the UI measurer.
   pub fn scale(&self) -> f32 {
+    crate::window::activate(self.id);
     self.measurer.scale()
   }
 
   /// Updates the logical viewport size and HiDPI scale. Returns `true` if either changed.
   pub fn resize(&mut self, size: Size, scale: f32) -> bool {
+    crate::window::activate(self.id);
     let changed = self.measurer.set_viewport(size, scale);
     if changed {
       update_host_media_query(|mq| {
@@ -167,6 +176,7 @@ impl Engine {
 
   /// Updates safe-area insets (notch, status bar, home indicator, system bars) in logical px.
   pub fn set_safe_area(&mut self, padding: Padding) {
+    crate::window::activate(self.id);
     self.executor.enter(|| {
       update_host_media_query(|mq| mq.padding = padding);
       self.root.update();
@@ -176,6 +186,7 @@ impl Engine {
 
   /// Updates transient view insets (e.g. mobile soft keyboard height in `insets.bottom`).
   pub fn set_view_insets(&mut self, view_insets: Padding) {
+    crate::window::activate(self.id);
     self.executor.enter(|| {
       update_host_media_query(|mq| mq.view_insets = view_insets);
       self.root.update();
@@ -185,6 +196,7 @@ impl Engine {
 
   /// Updates platform accessibility navigation / screen-reader active state.
   pub fn set_accessible_navigation(&mut self, enabled: bool) {
+    crate::window::activate(self.id);
     self.executor.enter(|| {
       update_host_media_query(|mq| mq.accessible_navigation = enabled);
       self.root.update();
@@ -194,6 +206,7 @@ impl Engine {
 
   /// Updates platform reduced-motion preference (`MediaQueryData::disable_animations`).
   pub fn set_disable_animations(&mut self, disabled: bool) {
+    crate::window::activate(self.id);
     self.executor.enter(|| {
       update_host_media_query(|mq| mq.disable_animations = disabled);
       self.root.update();
@@ -203,6 +216,7 @@ impl Engine {
 
   /// Registers a custom font with the UI-side measurer and invalidates the scene.
   pub fn register_font(&mut self, data: &[u8]) {
+    crate::window::activate(self.id);
     self.measurer.register_font(data.to_vec());
     #[cfg(debug_assertions)]
     self.overlay_measurer.register_font(data.to_vec());
@@ -212,6 +226,7 @@ impl Engine {
 
   /// Notifies the engine of an OS/browser light/dark theme change.
   pub fn set_system_dark_mode(&mut self, dark: bool) {
+    crate::window::activate(self.id);
     self.executor.enter(|| {
       set_system_dark_mode(dark);
       update_host_media_query(|mq| mq.dark_mode = dark);
@@ -223,11 +238,13 @@ impl Engine {
   /// Marks the engine suspended (e.g. mobile backgrounding). Keeps widget/signal state intact,
   /// pauses animations, and suppresses frame production until [`Engine::resume`].
   pub fn suspend(&mut self) {
+    crate::window::activate(self.id);
     self.suspended = true;
   }
 
   /// Resumes the engine after [`Engine::suspend`], invalidating the scene for a full redraw.
   pub fn resume(&mut self) {
+    crate::window::activate(self.id);
     self.suspended = false;
     self.scene.invalidate();
     #[cfg(debug_assertions)]
@@ -237,11 +254,13 @@ impl Engine {
 
   /// Returns whether the engine is currently suspended.
   pub fn is_suspended(&self) -> bool {
+    crate::window::activate(self.id);
     self.suspended
   }
 
   /// Invalidates the retained scene so the next [`Engine::tick`] produces a full-canvas frame.
   pub fn invalidate(&mut self) {
+    crate::window::activate(self.id);
     self.scene.invalidate();
     #[cfg(debug_assertions)]
     self.perf.invalidate();
@@ -250,6 +269,7 @@ impl Engine {
 
   /// Dispatches a keyboard event into the widget tree inside the UI async context.
   pub fn dispatch_key(&mut self, event: &EventKey) -> EventResult {
+    crate::window::activate(self.id);
     let res = self.executor.enter(|| {
       let r = dispatch_event(event);
       self.root.update();
@@ -261,6 +281,7 @@ impl Engine {
 
   /// Dispatches a logical-pixel pointer event into the widget tree inside the UI async context.
   pub fn dispatch_pointer(&mut self, event: PointerEvent) -> bool {
+    crate::window::activate(self.id);
     let handled = self.executor.enter(|| {
       if dispatch_pointer(event) {
         self.root.update();
@@ -275,6 +296,7 @@ impl Engine {
 
   /// Dispatches a platform IME event (preedit / commit / enable / disable) to the focused field.
   pub fn dispatch_ime(&mut self, event: ImeEvent) -> bool {
+    crate::window::activate(self.id);
     let handled = self.executor.enter(|| {
       if dispatch_ime(event) {
         self.root.update();
@@ -290,6 +312,7 @@ impl Engine {
   /// Dispatches a platform back navigation gesture / Android system back button press.
   /// Returns `true` if handled by an active modal or navigator.
   pub fn dispatch_back(&mut self) -> bool {
+    crate::window::activate(self.id);
     self.dispatch_key(&EventKey::new(keys::BACK)) == EventResult::Handled
   }
 
@@ -299,6 +322,7 @@ impl Engine {
     id: SemanticsId,
     action: AccessibilityAction,
   ) -> bool {
+    crate::window::activate(self.id);
     let handled = self.executor.enter(|| {
       if dispatch_accessibility_action(id, action) {
         self.root.update();
@@ -313,12 +337,14 @@ impl Engine {
 
   /// Returns a snapshot of the current [`AccessibilityTree`].
   pub fn accessibility_tree(&self) -> AccessibilityTree {
+    crate::window::activate(self.id);
     self.last_a11y_tree.clone()
   }
 
   /// Runs the active `App::on_close_requested` hook inside the UI async context.
   /// Returns `true` if closing is permitted.
   pub fn request_close(&mut self) -> bool {
+    crate::window::activate(self.id);
     let allow = self.executor.enter(allow_window_close);
     self.executor.poll();
     allow || take_exit_requested()
@@ -326,6 +352,7 @@ impl Engine {
 
   /// Polls pending UI-thread async tasks and returns `true` if `lobo::exit()` was called.
   pub fn poll_async(&mut self) -> bool {
+    crate::window::activate(self.id);
     self.executor.poll();
     take_exit_requested()
   }
@@ -333,6 +360,7 @@ impl Engine {
   /// Runs one UI frame turn: polls async tasks, reconciles dirty signals, lays out if needed,
   /// records changed display lists, and builds owned [`Frame`] batches for the render thread.
   pub fn tick(&mut self, render_timings: RenderTimings) -> EngineTick {
+    crate::window::activate(self.id);
     let exit_requested = self.poll_async();
     if self.suspended {
       return EngineTick {
@@ -405,6 +433,7 @@ impl Engine {
 
   /// Refreshes live CPU/memory/GPU telemetry on the perf HUD without touching the app scene.
   pub fn refresh_perf_live(&mut self) -> Option<Frame> {
+    crate::window::activate(self.id);
     #[cfg(debug_assertions)]
     {
       if self.suspended || !self.perf.is_enabled() {
@@ -420,11 +449,13 @@ impl Engine {
 
   /// Returns whether the debug perf HUD is currently enabled.
   pub fn is_perf_enabled(&self) -> bool {
+    crate::window::activate(self.id);
     self.perf.is_enabled()
   }
 
   /// Sets the reported GPU utilization percentage on the perf HUD.
   pub fn set_gpu_percent(&mut self, gpu_percent: Option<f32>) {
+    crate::window::activate(self.id);
     self.perf.set_gpu_percent(gpu_percent);
   }
 
@@ -455,18 +486,56 @@ impl Engine {
 
   /// Root [`Node`] handle (for inspection / debugging).
   pub fn root(&self) -> &Rc<Node> {
+    crate::window::activate(self.id);
     &self.root
   }
 
   /// Returns a debug text dump of the current mounted widget tree.
   pub fn debug_tree(&self) -> String {
+    crate::window::activate(self.id);
     let mut out = String::new();
     self.root.debug_tree(0, &mut out);
     out
   }
 
+  /// Sets where the window's content starts on the screen, in logical px
+  /// ([`window_origin`](crate::window_origin)); hosts with several windows keep it current.
+  pub fn set_window_origin(&mut self, origin: Offset) {
+    crate::window::activate(self.id);
+    crate::window::set_window_origin(origin);
+  }
+
+  /// Moves a drag running in another window over this one, at `pos` in this window.
+  /// Returns whether a drag is running.
+  pub fn drag_over(&mut self, pos: Offset) -> bool {
+    crate::window::activate(self.id);
+    if !crate::drag::is_active() {
+      return false;
+    }
+    self.executor.enter(|| {
+      crate::drag::update(pos);
+      self.root.update();
+    });
+    self.executor.poll();
+    true
+  }
+
+  /// Drops a drag running in another window on this one, at `pos` in this window.
+  /// Returns whether a target here took it.
+  pub fn drag_drop(&mut self, pos: Offset) -> bool {
+    crate::window::activate(self.id);
+    let dropped = self.executor.enter(|| {
+      let dropped = crate::drag::finish(pos);
+      self.root.update();
+      dropped
+    });
+    self.executor.poll();
+    dropped
+  }
+
   /// Helper for tests / embedded hosts: creates a pointer move event from physical coordinates.
   pub fn physical_to_logical(&self, x: f32, y: f32) -> Offset {
+    crate::window::activate(self.id);
     let s = self.scale().max(0.25);
     Offset::new(x / s, y / s)
   }
@@ -474,8 +543,20 @@ impl Engine {
 
 impl Drop for Engine {
   fn drop(&mut self) {
-    set_redraw_waker(None);
-    set_exit_handler(None);
-    let _ = take_exit_requested();
+    // The tree unmounts (after this) with this engine's window state current.
+    crate::window::retire(self.id);
+    let last = LIVE_ENGINES.with(|n| {
+      n.set(n.get().saturating_sub(1));
+      n.get() == 0
+    });
+    if last {
+      set_redraw_waker(None);
+      set_exit_handler(None);
+      let _ = take_exit_requested();
+    }
   }
+}
+
+thread_local! {
+  static LIVE_ENGINES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }

@@ -265,7 +265,8 @@ Overlays (tool strips, camera label) are composed with a normal `Stack` on top, 
 
 ### 6.4 Dockable panels (draggable panels + panel parents)
 
-> Full design: [docking.md](docking.md). This section is a summary.
+> Full design: [docking.md](docking.md). This section is a summary. Implemented in the
+> `lobo::dock` module (`lobo-core/src/dock/`); `examples/editor` uses it.
 
 Editors need panels that the user can drag, tab together, split, float, and close: Hierarchy,
 Inspector, Scene, Game, Assets, Console, and so on. Prior art: Unity/Unreal editor windows,

@@ -130,6 +130,7 @@ impl Element for MenuPanel {
         *state.borrow_mut().dismiss_region_id.get_or_insert_with(crate::pointer::alloc_region_id);
       let screen = Rect::new(0.0, 0.0, 100_000.0, 100_000.0);
       let region = crate::pointer::PointerRegion {
+        cursor: None,
         id,
         rect: screen,
         handler: Rc::new(move |ev: &PointerEvent, _| {

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::app::CursorIcon;
 use crate::layout::{Constraints, LayoutCx, PaintCx, focus};
 use crate::render::{Offset, Rect, Size};
 use crate::signal::wake;
@@ -146,13 +147,15 @@ impl PointerEvent {
 
 /// Callback invoked when a pointer event hits a registered region.
 /// Returns `true` if handled (stops propagation to widgets behind it).
-pub(crate) type PointerCallback = Rc<dyn Fn(&PointerEvent, Rect) -> bool>;
+pub type PointerCallback = Rc<dyn Fn(&PointerEvent, Rect) -> bool>;
 
 #[derive(Clone)]
 pub(crate) struct PointerRegion {
   pub(crate) id: u64,
   pub(crate) rect: Rect,
   pub(crate) handler: PointerCallback,
+  /// Shown while the pointer is over the region (or the region has captured it).
+  pub(crate) cursor: Option<CursorIcon>,
 }
 
 #[derive(Clone)]
@@ -172,7 +175,7 @@ struct ActiveTouch {
 }
 
 #[derive(Default)]
-struct PointerState {
+pub(crate) struct PointerState {
   /// Focusable widgets in paint order (last = topmost).
   focus_targets: Vec<FocusTarget>,
   /// Custom pointer regions (sliders, scroll views, `GestureDetector`) in paint order.
@@ -187,19 +190,24 @@ struct PointerState {
   touches: HashMap<PointerId, ActiveTouch>,
   /// Last known pointer position in logical pixels.
   last_pos: Option<Offset>,
-  next_region_id: u64,
 }
 
 thread_local! {
   static STATE: RefCell<PointerState> = RefCell::new(PointerState::default());
+  /// Shared by every window, so region (and drop target) ids are unique across them.
+  static NEXT_REGION_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn alloc_region_id() -> u64 {
-  STATE.with(|s| {
-    let mut s = s.borrow_mut();
-    s.next_region_id += 1;
-    s.next_region_id
+  NEXT_REGION_ID.with(|n| {
+    n.set(n.get() + 1);
+    n.get()
   })
+}
+
+/// Exchanges this window's pointer state with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut PointerState) {
+  STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
 }
 
 pub(crate) fn begin_frame() {
@@ -265,7 +273,21 @@ fn find_region(id: u64) -> Option<PointerRegion> {
   STATE.with(|s| s.borrow().regions.iter().rev().find(|r| r.id == id).cloned())
 }
 
+/// The cursor of the region that captured the pointer, else of the topmost region under
+/// it that names one.
+pub(crate) fn region_cursor() -> Option<CursorIcon> {
+  STATE.with(|s| {
+    let st = s.borrow();
+    if let Some(id) = st.captured_region {
+      return st.regions.iter().rev().find(|r| r.id == id).and_then(|r| r.cursor);
+    }
+    let pos = st.last_pos?;
+    st.regions.iter().rev().filter(|r| r.rect.contains(pos)).find_map(|r| r.cursor)
+  })
+}
+
 fn handle_move(pos: Offset) -> bool {
+  let cursor_before = region_cursor();
   let captured = STATE.with(|s| {
     let mut st = s.borrow_mut();
     st.last_pos = Some(pos);
@@ -296,7 +318,7 @@ fn handle_move(pos: Offset) -> bool {
       false
     }
   });
-  if hover_changed {
+  if hover_changed || region_cursor() != cursor_before {
     wake();
     changed = true;
   }
@@ -306,7 +328,7 @@ fn handle_move(pos: Offset) -> bool {
 fn handle_down(pos: Offset, button: PointerButton) -> bool {
   STATE.with(|s| s.borrow_mut().last_pos = Some(pos));
   if button != PointerButton::Primary {
-    return false;
+    return deliver_other_button(PointerEvent::Down { pos, button }, pos);
   }
 
   let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
@@ -345,7 +367,7 @@ fn handle_down(pos: Offset, button: PointerButton) -> bool {
 
 fn handle_up(pos: Offset, button: PointerButton) -> bool {
   if button != PointerButton::Primary {
-    return false;
+    return deliver_other_button(PointerEvent::Up { pos, button }, pos);
   }
 
   let captured = STATE.with(|s| {
@@ -373,6 +395,19 @@ fn handle_up(pos: Offset, button: PointerButton) -> bool {
   false
 }
 
+/// Middle / secondary presses and releases go to the topmost region under the pointer
+/// that handles them, without capture or focus changes.
+fn deliver_other_button(event: PointerEvent, pos: Offset) -> bool {
+  let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
+  for region in regions.iter().rev() {
+    if region.rect.contains(pos) && (region.handler)(&event, region.rect) {
+      wake();
+      return true;
+    }
+  }
+  false
+}
+
 fn handle_scroll(pos: Offset, delta_y: f32) -> bool {
   let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
   for region in regions.iter().rev() {
@@ -387,6 +422,12 @@ fn handle_scroll(pos: Offset, delta_y: f32) -> bool {
 }
 
 fn handle_leave() -> bool {
+  // A pressed (captured) pointer keeps sending moves and its release from outside the
+  // window, so a drag can leave it; otherwise the pointer is gone, and so is any drag.
+  if STATE.with(|s| s.borrow().captured_region.is_some()) {
+    return false;
+  }
+  crate::drag::cancel();
   let changed = STATE.with(|s| {
     let mut st = s.borrow_mut();
     let had = st.hovered_focus.take().is_some() || st.pressed_focus.take().is_some();
@@ -694,6 +735,51 @@ impl Element for GestureDetector {
         _ => false,
       }),
     );
+    cx.paint_children();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PointerListener widget
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ListenerState {
+  region_id: Option<u64>,
+}
+
+/// Calls `on_event` with the raw pointer events over `child` (Flutter's `Listener`): moves,
+/// presses and releases of every button, scrolls and touches, with `child`'s rect.
+/// Widgets inside it that handle an event get it first. Returning `true` handles the
+/// event, so widgets behind don't get it; a handled primary
+/// press also captures the pointer, so the moves and the release go here even outside.
+#[derive(Widget)]
+#[non_exhaustive]
+pub struct PointerListener {
+  // Kept as literal `Rc<dyn ...>` because `#[derive(Widget)]` inspects it syntactically.
+  #[allow(clippy::type_complexity)]
+  pub on_event: Rc<dyn Fn(&PointerEvent, Rect) -> bool>,
+  /// Cursor shown while the pointer is over `child`.
+  #[widget(optional)]
+  pub cursor: Option<CursorIcon>,
+  pub child: Widget,
+}
+
+impl Element for PointerListener {
+  fn children(&self) -> Vec<Widget> {
+    vec![self.child.clone()]
+  }
+
+  fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
+    cx.layout_stacked(constraints)
+  }
+
+  fn paint(&self, cx: &mut PaintCx) {
+    let state = cx.state::<ListenerState>();
+    let id = *state.borrow_mut().region_id.get_or_insert_with(alloc_region_id);
+    // Registered before the children: widgets inside (buttons) get their events first.
+    let rect = cx.rect();
+    cx.register_region(id, rect, self.cursor, self.on_event.clone());
     cx.paint_children();
   }
 }

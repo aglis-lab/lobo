@@ -22,6 +22,8 @@ mod present;
 pub mod render_thread;
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "cpu", feature = "gpu")))]
 mod runner;
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "cpu", feature = "gpu")))]
+mod secondary;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 #[cfg(target_arch = "wasm32")]

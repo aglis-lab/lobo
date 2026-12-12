@@ -77,7 +77,7 @@ trapping, IME, animations, and semantic accessibility.
 ## Additional Ready-Made Widgets
 
 - **Layout & Scroll**: `Row`, `Column`, `Stack`, `Positioned`, `Align`, `Center`, `SizedBox`, `Expanded`, `Flexible`, `Spacer`, `Wrap`, `Container`, `Grid` / `TaffyBox`, `ListView`, `ListViewBuilder` (virtualized), `GridView` (virtualized), `SingleChildScrollView`, `Scrollbar`, `ScrollController`, `RefreshIndicator`, `Carousel`.
-- **Media, Visuals & Interaction**: `Image` (`ImageSource::{Data, PngBytes, File}` with off-thread PNG decoding), `CircleAvatar` (`Avatar`), `Opacity`, `ClipRRect`, `MouseRegion`, `GestureDetector`, `Dismissible`, `Draggable`, `DragTarget`, `CustomPaint`.
+- **Media, Visuals & Interaction**: `Image` (`ImageSource::{Data, PngBytes, File}` with off-thread PNG decoding), `CircleAvatar` (`Avatar`), `Opacity`, `ClipRRect`, `MouseRegion`, `GestureDetector`, `Dismissible`, `Draggable`, `DragTarget` (typed payloads via `lobo::drag`), `PointerListener`, `CustomPaint`.
 - **Data & Flows**: `DataTable` (`DataColumn`, `DataRow`, `DataCell`, sortable headers), `Stepper` (`Step`).
 - **Implicit Animations**: `AnimatedContainer`, `AnimatedOpacity`, `AnimatedSwitcher`, `AnimatedValue`, `AnimatedSpring`.
 - **Platform & Accessibility**: `App`, `Scaffold`, `Theme`, `MediaQuery`, `SafeArea`, `Overlay`, `ModalBarrier`, `Semantics`.

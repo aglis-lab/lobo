@@ -32,6 +32,22 @@ use winit::window::{CursorIcon as WinitCursor, Theme as WinitTheme, Window, Wind
 
 use crate::desktop_a11y::DesktopAccessibilityAdapter;
 use crate::render_thread::{RenderThread, SurfaceInit};
+use crate::secondary::Secondary;
+
+/// A softbuffer surface for a window, made on its first CPU frame.
+#[cfg(all(
+  feature = "cpu",
+  not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+pub(crate) type Softbuffer =
+  Option<(SbContext<Arc<Window>>, SbSurface<Arc<Window>, Arc<Window>>, Option<(u32, u32)>)>;
+
+/// Which window: the main one or a secondary one (by index).
+#[derive(Clone, Copy, PartialEq)]
+enum Win {
+  Main,
+  Secondary(usize),
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum UserEvent {
@@ -49,6 +65,7 @@ pub(crate) fn run_with_event_loop(
   widget: Widget,
 ) -> Result<(), Box<dyn std::error::Error>> {
   crate::clipboard::install_platform_clipboard();
+  lobo::set_multi_window_supported(true);
   let proxy = event_loop.create_proxy();
   let wake_proxy = proxy.clone();
   let initial_size = current_window_size().unwrap_or(HD_720);
@@ -75,8 +92,13 @@ struct WindowHost {
     feature = "cpu",
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
   ))]
-  sb: Option<(SbContext<Arc<Window>>, SbSurface<Arc<Window>, Arc<Window>>, Option<(u32, u32)>)>,
+  sb: Softbuffer,
   setup_error: Option<Box<dyn std::error::Error>>,
+  /// Windows opened for `lobo::SecondaryWindow`s, and the requests version they match.
+  secondary: Vec<Secondary>,
+  windows_version: u64,
+  /// Where the main window's content starts on the screen, logical px.
+  main_origin: Offset,
   #[cfg(debug_assertions)]
   next_perf_tick: Instant,
   next_anim_tick: Option<Instant>,
@@ -107,6 +129,9 @@ impl WindowHost {
       ))]
       sb: None,
       setup_error: None,
+      secondary: Vec::new(),
+      windows_version: 0,
+      main_origin: Offset::ZERO,
       #[cfg(debug_assertions)]
       next_perf_tick: Instant::now() + Self::PERF_REFRESH_INTERVAL,
       next_anim_tick: None,
@@ -160,35 +185,145 @@ impl WindowHost {
     Duration::from_secs_f64(1000.0 / f64::from(mhz))
   }
 
-  #[cfg(all(
-    feature = "cpu",
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-  ))]
-  fn present_softbuffer(&mut self) {
-    let (Some(window), Some(rt)) = (&self.window, &self.render_thread) else { return };
-    let Some(frame) = rt.take_cpu_blit() else { return };
-    let (Some(w), Some(h)) = (NonZeroU32::new(frame.width), NonZeroU32::new(frame.height)) else {
+  fn sync_main_origin(&mut self) {
+    let Some(window) = &self.window else { return };
+    if let Ok(p) = window.inner_position() {
+      let p = p.to_logical::<f32>(window.scale_factor());
+      self.main_origin = Offset::new(p.x, p.y);
+      self.engine.set_window_origin(self.main_origin);
+    }
+  }
+
+  /// Opens and closes secondary windows to match the app's `SecondaryWindow`s.
+  fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
+    let (version, requests) = lobo::window_requests();
+    if version == self.windows_version {
       return;
-    };
-    if self.sb.is_none() {
-      let Ok(ctx) = SbContext::new(window.clone()) else { return };
-      let Ok(surface) = SbSurface::new(&ctx, window.clone()) else { return };
-      self.sb = Some((ctx, surface, None));
     }
-    let Some((_, surface, size_slot)) = &mut self.sb else { return };
-    let target = (w.get(), h.get());
-    if *size_slot != Some(target) {
-      if surface.resize(w, h).is_err() {
-        return;
+    self.windows_version = version;
+    self.secondary.retain(|s| requests.iter().any(|r| r.id == s.id));
+    for request in &requests {
+      match self.secondary.iter_mut().find(|s| s.id == request.id) {
+        Some(s) => s.update(request),
+        None => match Secondary::open(event_loop, request, &self.proxy) {
+          Ok(s) => self.secondary.push(s),
+          Err(err) => log::warn!("could not open window \"{}\": {err}", request.title),
+        },
       }
-      *size_slot = Some(target);
     }
-    if let Ok(mut buffer) = surface.buffer_mut() {
-      let n = buffer.len().min(frame.pixels.len());
-      buffer[..n].copy_from_slice(&frame.pixels[..n]);
-      window.pre_present_notify();
-      let _ = buffer.present();
+  }
+
+  fn engine_mut(&mut self, w: Win) -> &mut Engine {
+    match w {
+      Win::Main => &mut self.engine,
+      Win::Secondary(i) => &mut self.secondary[i].engine,
     }
+  }
+
+  fn origin(&self, w: Win) -> Offset {
+    match w {
+      Win::Main => self.main_origin,
+      Win::Secondary(i) => self.secondary[i].origin,
+    }
+  }
+
+  fn request_redraw(&self, w: Win) {
+    match w {
+      Win::Main => {
+        if let Some(window) = &self.window {
+          window.request_redraw();
+        }
+      }
+      Win::Secondary(i) => self.secondary[i].window.request_redraw(),
+    }
+  }
+
+  /// The window other than `from` under `pos` (in `from`'s coordinates) while a drag runs,
+  /// and `pos` in that window.
+  fn drag_window(&self, from: Win, pos: Offset) -> Option<(Win, Offset)> {
+    if !lobo::drag::is_active() {
+      return None;
+    }
+    let o = self.origin(from);
+    let screen = Offset::new(o.x + pos.x, o.y + pos.y);
+    let all = std::iter::once(Win::Main).chain((0..self.secondary.len()).map(Win::Secondary));
+    all.filter(|w| *w != from).find_map(|w| {
+      let (o, size) = match w {
+        Win::Main => (self.main_origin, self.engine.size()),
+        Win::Secondary(i) => (self.secondary[i].origin, self.secondary[i].engine.size()),
+      };
+      let local = Offset::new(screen.x - o.x, screen.y - o.y);
+      let inside =
+        local.x >= 0.0 && local.y >= 0.0 && local.x < size.width && local.y < size.height;
+      inside.then_some((w, local))
+    })
+  }
+
+  /// Hands a drag from `from` to the window under the pointer: moves over it, or drops on
+  /// it before `from` sees the release.
+  fn route_drag(&mut self, from: Win, pos: Offset, drop: bool) {
+    let Some((w, local)) = self.drag_window(from, pos) else { return };
+    let engine = self.engine_mut(w);
+    if drop {
+      engine.drag_drop(local)
+    } else {
+      engine.drag_over(local)
+    };
+    self.request_redraw(w);
+  }
+
+  fn secondary_event(&mut self, i: usize, event: WindowEvent) {
+    let pos = match &event {
+      WindowEvent::CursorMoved { position, .. } => {
+        Some(self.secondary[i].engine.physical_to_logical(position.x as f32, position.y as f32))
+      }
+      _ => None,
+    };
+    let released = matches!(
+      event,
+      WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. }
+    );
+    if released {
+      let at = self.secondary[i].cursor_pos;
+      self.route_drag(Win::Secondary(i), at, true);
+    }
+    if self.secondary[i].handle(&event, self.modifiers) {
+      self.secondary[i].window.request_redraw();
+    }
+    if let Some(pos) = pos {
+      self.route_drag(Win::Secondary(i), pos, false);
+    }
+  }
+}
+
+/// Copies the render thread's latest CPU frame to the window through softbuffer.
+#[cfg(all(
+  feature = "cpu",
+  not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+pub(crate) fn present_softbuffer(window: &Arc<Window>, rt: &RenderThread, sb: &mut Softbuffer) {
+  let Some(frame) = rt.take_cpu_blit() else { return };
+  let (Some(w), Some(h)) = (NonZeroU32::new(frame.width), NonZeroU32::new(frame.height)) else {
+    return;
+  };
+  if sb.is_none() {
+    let Ok(ctx) = SbContext::new(window.clone()) else { return };
+    let Ok(surface) = SbSurface::new(&ctx, window.clone()) else { return };
+    *sb = Some((ctx, surface, None));
+  }
+  let Some((_, surface, size_slot)) = sb else { return };
+  let target = (w.get(), h.get());
+  if *size_slot != Some(target) {
+    if surface.resize(w, h).is_err() {
+      return;
+    }
+    *size_slot = Some(target);
+  }
+  if let Ok(mut buffer) = surface.buffer_mut() {
+    let n = buffer.len().min(frame.pixels.len());
+    buffer[..n].copy_from_slice(&frame.pixels[..n]);
+    window.pre_present_notify();
+    let _ = buffer.present();
   }
 }
 
@@ -265,6 +400,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
     self.last_title = title;
     self.render_thread = Some(render_thread);
     self.window = Some(window.clone());
+    self.sync_main_origin();
     self.sync_size();
     window.request_redraw();
   }
@@ -293,19 +429,33 @@ impl ApplicationHandler<UserEvent> for WindowHost {
         if let Some(window) = &self.window {
           window.request_redraw();
         }
+        for s in &mut self.secondary {
+          s.engine.poll_async();
+          s.window.request_redraw();
+        }
       }
       UserEvent::RenderReady => {
         #[cfg(all(
           feature = "cpu",
           not(any(target_os = "macos", target_os = "ios", target_os = "android"))
         ))]
-        self.present_softbuffer();
+        {
+          if let (Some(window), Some(rt)) = (&self.window, &self.render_thread) {
+            present_softbuffer(window, rt, &mut self.sb);
+          }
+          self.secondary.iter_mut().for_each(Secondary::present_softbuffer);
+        }
       }
     }
   }
 
-  fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+  fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    if let Some(i) = self.secondary.iter().position(|s| s.window.id() == id) {
+      self.secondary_event(i, event);
+      return;
+    }
     match event {
+      WindowEvent::Moved(_) => self.sync_main_origin(),
       WindowEvent::CloseRequested => {
         if self.engine.request_close() {
           event_loop.exit();
@@ -333,6 +483,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
         {
           window.request_redraw();
         }
+        self.route_drag(Win::Main, pos, false);
       }
       WindowEvent::CursorLeft { .. } => {
         if self.engine.dispatch_pointer(PointerEvent::Leave)
@@ -352,6 +503,9 @@ impl ApplicationHandler<UserEvent> for WindowHost {
           ElementState::Pressed => PointerEvent::Down { pos: self.cursor_pos, button: btn },
           ElementState::Released => PointerEvent::Up { pos: self.cursor_pos, button: btn },
         };
+        if state == ElementState::Released && btn == PointerButton::Primary {
+          self.route_drag(Win::Main, self.cursor_pos, true);
+        }
         if self.engine.dispatch_pointer(ev)
           && let Some(window) = &self.window
         {
@@ -513,6 +667,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
       event_loop.exit();
       return;
     }
+    self.sync_windows(event_loop);
     if self.engine.is_suspended() {
       event_loop.set_control_flow(ControlFlow::Wait);
       return;
@@ -575,7 +730,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
   }
 }
 
-fn map_cursor_icon(cursor: CursorIcon) -> WinitCursor {
+pub(crate) fn map_cursor_icon(cursor: CursorIcon) -> WinitCursor {
   match cursor {
     CursorIcon::Default => WinitCursor::Default,
     CursorIcon::Pointer => WinitCursor::Pointer,
@@ -601,7 +756,7 @@ fn is_quit(event: &KeyEvent, mods: ModifiersState) -> bool {
     || (mods.control_key() && matches!(ch, Some('q' | 'Q')))
 }
 
-fn map_winit_key(event: &KeyEvent, mods: ModifiersState) -> Option<EventKey> {
+pub(crate) fn map_winit_key(event: &KeyEvent, mods: ModifiersState) -> Option<EventKey> {
   let m = Modifiers {
     ctrl: mods.control_key(),
     alt: mods.alt_key(),

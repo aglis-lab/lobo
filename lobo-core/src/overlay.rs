@@ -105,7 +105,8 @@ impl Element for ModalBarrierBody {
         // Block clicks, touches, and scrolls from reaching content behind the scrim.
         matches!(
           ev,
-          PointerEvent::Up { .. }
+          PointerEvent::Down { .. }
+            | PointerEvent::Up { .. }
             | PointerEvent::Scroll { .. }
             | PointerEvent::TouchMove { .. }
             | PointerEvent::TouchUp { .. }
@@ -280,6 +281,7 @@ impl Element for OverlayBody {
     for entry in entries {
       children.push((entry.builder)().with_key(entry.id));
     }
+    children.push(Widget::from(crate::drag::DragGhost).with_key("overlay:drag-ghost"));
     Some(ui!(Stack { fit: StackFit::Expand, children: children }))
   }
 }

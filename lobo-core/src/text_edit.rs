@@ -49,13 +49,18 @@ pub struct ImeRequest {
 pub(crate) type ImeCallback = Rc<dyn Fn(&ImeEvent) -> bool>;
 
 #[derive(Default)]
-struct ImeGlobalState {
+pub(crate) struct ImeGlobalState {
   active_request: Option<ImeRequest>,
   handler: Option<ImeCallback>,
 }
 
 thread_local! {
   static IME_STATE: RefCell<ImeGlobalState> = RefCell::new(ImeGlobalState::default());
+}
+
+/// Exchanges this window's IME target with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut ImeGlobalState) {
+  IME_STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
 }
 
 pub(crate) fn begin_ime_frame() {

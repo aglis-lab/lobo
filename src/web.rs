@@ -512,6 +512,9 @@ fn attach_pointer_and_wheel_listeners(
           if is_touch {
             PointerEvent::TouchDown { id: pid, pos }
           } else {
+            // Moves and the release reach the canvas even outside it while pressed (a
+            // captured drag keeps going, as on desktop).
+            let _ = cv.set_pointer_capture(ev.pointer_id());
             PointerEvent::Down { pos, button: button_of(ev.button()) }
           }
         }

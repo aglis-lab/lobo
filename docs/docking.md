@@ -1,6 +1,7 @@
 # Design: Dockable Panels (`DockArea` + `Panel`)
 
-Status: **Draft / proposal** · Owner: TBD · Last updated: 2026-12-12
+Status: **Implemented (D1–D6)**: primitives in `lobo-core`, docking in `lobo::dock` (`lobo-core/src/dock/`); see §15 for where the code
+differs from this design · Owner: TBD · Last updated: 2026-12-12
 Related: [game-editor-viewport.md](game-editor-viewport.md) §6.4
 
 ### Decisions
@@ -509,17 +510,18 @@ F1–F5 benefit every drag-and-drop use (asset browser → scene, list reorderin
 
 ### Crate layout
 
-Generic primitives (F1–F6, F8) go into `lobo-core`. Docking itself lives in a new **`lobo-dock`**
-crate so apps that don't need it don't pay for it:
+Generic primitives (F1–F8) go into `lobo-core`, public, so any widget can use them (asset
+drag-and-drop, list reordering, a second window). Docking itself is an ordinary widget library next to the
+other widgets in `lobo-core`, as the **`dock`** module (`lobo::dock` for apps):
 
 ```text
-lobo-dock/src/
-  lib.rs        // re-exports
+lobo-core/src/dock/
+  mod.rs        // re-exports
   tree.rs       // DockLayout, DockTree, DockNode, DropTarget, operations, normalize (no UI deps)
   registry.rs   // PanelDef, PanelRegistry, PanelCx
   controller.rs // DockController (open/close/focus, autosave, cross-area moves)
   area.rs       // DockArea widget
-  split.rs      // DockSplit + DockSplitter
+  split.rs      // sizing + DockSplit + splitters
   tabs.rs       // DockTabs + DockTab + context menu
   drop.rs       // zone hit-testing + DropOverlay
   floating.rs   // FloatingFrame
@@ -562,8 +564,53 @@ scheduled after the editor MVP.
 
 ## 14. Open questions
 
-1. Should layout changes go into the editor's undo stack, or only have "Reset layout"?
+1. Should layout changes go into the editor's undo stack, or only have "Reset layout"? *(Not wired
+   yet: every change is one signal update, so an undo stack only needs to keep previous values.)*
 2. When an OS window is closed, should its panels re-dock to their default location (proposed) or
-   close? Panels that aren't `closable` are re-docked either way.
+   close? Panels that aren't `closable` are re-docked either way. *(Implemented as proposed:
+   `DockController::redock`.)*
 3. Should `Pixels` sizes scale with the UI scale factor when a layout is loaded on a different
-   display, or stay in logical px (proposed)?
+   display, or stay in logical px (proposed)? *(Logical px, as proposed.)*
+
+---
+
+## 15. Implementation notes
+
+Where things live:
+
+| Piece | Where |
+|---|---|
+| Data model, operations, `normalize`, persistence (D1) | `lobo-core/src/dock/tree.rs`, `persist.rs`; tests in `tests/dock_tree.rs` (incl. random move sequences) |
+| Sizing, splitters (§7.3) | `lobo-core/src/dock/split.rs` (`resolve_sizes`, `drag_sizes`, `reset_sizes`, `DockSplit`) |
+| Zones, hit-testing, exact previews (§7.2) | `lobo-core/src/dock/drop.rs` (pure functions over the layout and the area rect) |
+| `DockArea`, tabs, floating frames, controller | `lobo-core/src/dock/area.rs`, `tabs.rs`, `floating.rs`, `controller.rs`, `registry.rs`, `theme.rs` |
+| F1–F3, F5: drag session, drop targets, ghost, drag cursor | `lobo-core/src/drag.rs` (`drag::start/update/finish/cancel`, `DragTarget` v2, `DragGhost` in `Overlay`) |
+| F4: all buttons to regions; `PointerListener`; region cursors | `lobo-core/src/pointer.rs`, `PaintCx::listen_pointer` |
+| F6: `Widget::with_global_key` | `lobo-core/src/tree.rs` (nodes move between parents within one update pass) |
+| F7: several windows | `lobo-core/src/window.rs` (per-engine window state, `SecondaryWindow`), `src/secondary.rs` + `src/runner.rs` |
+| F8: `NodeCx::relayout()` → `Relayout::mark()` | `lobo-core/src/tree.rs` |
+| Editor | `examples/editor/dock.rs` (panels, presets, saved layout in the temp dir) |
+
+Differences from the design above:
+
+- **`PanelCx`** has `focused()` and `size()` methods backed by signals, instead of plain fields, so
+  only a panel that reads them rebuilds when they change (a splitter drag must not rebuild panels).
+- **Moving a floating frame** only re-docks over a group's *docking cross* (five small boxes in
+  the middle of the group, drawn by the overlay) or a tab strip, not over the full five zones or
+  the area edges: those cover every group, so a frame could otherwise never just be moved. This
+  is how Dear ImGui does it.
+- **Refused splits** are checked on the target's current rect before the move (either half
+  smaller than its panels' `min_size`), since resolved sizes are already raised to the minimum.
+- **Tabs**: the close button is shown on the active tab only (middle-click closes any tab).
+  A focused tab takes Enter/Space (show), Delete (close) and `m` (open its menu) for keyboard use;
+  "Move to…" lists every other group and each area edge.
+- **Autosave** waits ~500 ms on native targets (tokio timer); without a timer (web, tests) it
+  saves at once. The editor also calls `DockController::flush` after `run_app` returns.
+- **OS windows (D6)**: each window has its own `Engine` and render thread (its own GPU device),
+  not one shared device; panels that share GPU textures between windows need that later.
+  A window is identified by its floating panel's root node, so docking a panel *as a split* onto
+  the root of a floating window re-opens that window at the same place. A drag that leaves a
+  window keeps going while the button is held; the runner hands it to the window under the
+  pointer (`Engine::drag_over` / `drag_drop`).
+- **Golden images** are pixel-region checks on the CPU rasterizer (`tests/dock_render.rs`), the
+  convention of the other render tests, rather than stored PNG files.

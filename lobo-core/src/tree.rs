@@ -32,6 +32,11 @@ pub(crate) struct TreeState {
   pub(crate) layout_dirty: bool,
   pub(crate) dirty_boundaries: Vec<Weak<Node>>,
   pub(crate) last_size: Option<Size>,
+  /// Mounted nodes with a global key (`Widget::with_global_key`).
+  global_keys: HashMap<u64, Weak<Node>>,
+  /// Global-keyed nodes their parent dropped in this update pass: a widget with the same
+  /// key mounted elsewhere in the pass takes the node over; the rest are unmounted after.
+  inactive: Vec<Rc<Node>>,
 }
 
 impl TreeState {
@@ -42,6 +47,8 @@ impl TreeState {
       layout_dirty: true,
       dirty_boundaries: Vec::new(),
       last_size: None,
+      global_keys: HashMap::new(),
+      inactive: Vec::new(),
     }
   }
 
@@ -66,6 +73,25 @@ impl Repaint {
   }
 }
 
+/// Handle for laying a node out again (and repainting it) without rebuilding it, e.g. a
+/// split whose sizes change on every pointer move. Its own layout re-runs, so it should be
+/// a relayout boundary (`Element::is_relayout_boundary`) to keep the work local.
+#[derive(Clone)]
+pub struct Relayout {
+  node: Weak<Node>,
+}
+
+impl Relayout {
+  /// Marks the node's layout and display list dirty and wakes the run loop.
+  pub fn mark(&self) {
+    if let Some(node) = self.node.upgrade() {
+      node.paint_dirty.set(true);
+      node.mark_layout_dirty();
+      wake();
+    }
+  }
+}
+
 #[derive(Clone)]
 pub(crate) enum WalkEvent {
   Focus {
@@ -80,7 +106,7 @@ pub(crate) enum WalkEvent {
   Ime(ImeRequest, ImeCallback),
   Cursor(CursorIcon),
   ModalBarrier,
-  DropTarget(Rect, crate::widgets_extra::DropHandler),
+  DropTarget(Rect, crate::drag::DropHandler),
   Semantics(crate::accessibility::RegisteredSemantics),
   Child(usize, Option<Rect>),
   Overlay(usize),
@@ -125,6 +151,7 @@ pub struct NodeCx<'a> {
   context: &'a Context,
   state: &'a RefCell<Option<Rc<dyn Any>>>,
   repaint: &'a Rc<Cell<bool>>,
+  node: Weak<Node>,
 }
 
 impl NodeCx<'_> {
@@ -143,12 +170,19 @@ impl NodeCx<'_> {
   pub fn repaint(&self) -> Repaint {
     Repaint { dirty: self.repaint.clone() }
   }
+
+  /// Returns a handle that re-runs this node's layout on `mark()`, without a rebuild.
+  pub fn relayout(&self) -> Relayout {
+    Relayout { node: self.node.clone() }
+  }
 }
 
 impl Node {
   pub fn mount(widget: Widget, context: Context) -> Rc<Node> {
     let tree = Rc::new(RefCell::new(TreeState::new()));
-    Node::mount_with(widget, context, tree, Weak::new())
+    let root = Node::mount_with(widget, context, tree, Weak::new());
+    root.drop_inactive();
+    root
   }
 
   fn mount_with(
@@ -175,6 +209,9 @@ impl Node {
       paint_dirty: Rc::new(Cell::new(true)),
       recorded: RefCell::new(None),
     });
+    if let Some(key) = node.widget.borrow().global_key {
+      node.tree.borrow_mut().global_keys.insert(key, Rc::downgrade(&node));
+    }
     node.attach();
     node.rebuild();
     node
@@ -190,13 +227,14 @@ impl Node {
     self.context.borrow().clone()
   }
 
-  fn attach(&self) {
+  fn attach(self: &Rc<Self>) {
     let (widget, context) = (self.widget(), self.context());
     with_owner(context.task_owner(), || {
       widget.element.attach(&NodeCx {
         context: &context,
         state: &self.state,
         repaint: &self.paint_dirty,
+        node: Rc::downgrade(self),
       })
     });
   }
@@ -260,6 +298,7 @@ impl Node {
           context: &context,
           state: &self.state,
           repaint: &self.paint_dirty,
+          node: Rc::downgrade(self),
         });
         (built, scope)
       });
@@ -304,13 +343,21 @@ impl Node {
         }
       })
       .collect();
-    drop(old);
+    // Global-keyed nodes, also inside dropped subtrees, wait until the end of the pass for
+    // a new parent.
+    let (mut inactive, dropped): (Vec<_>, Vec<_>) =
+      old.into_iter().flatten().partition(|kid| kid.widget.borrow().global_key.is_some());
+    if !self.tree.borrow().global_keys.is_empty() {
+      dropped.iter().for_each(|n| n.collect_global(&mut inactive));
+    }
+    drop(dropped);
+    self.tree.borrow_mut().inactive.extend(inactive);
 
     let parent_weak = Rc::downgrade(self);
     let kids = widgets
       .into_iter()
       .zip(matched)
-      .map(|(w, kid)| match kid {
+      .map(|(w, kid)| match kid.or_else(|| self.take_global(&w)) {
         Some(kid) => {
           *kid.parent.borrow_mut() = parent_weak.clone();
           kid.update_with(w, context.clone());
@@ -322,12 +369,71 @@ impl Node {
     *self.kids.borrow_mut() = kids;
   }
 
+  /// The node already mounted for `widget`'s global key, taken from where it was: from the
+  /// nodes dropped earlier in this pass, or from its current parent (which is then
+  /// repainted). `None` without a global key, for another widget type, or when the node is
+  /// this node or one of its ancestors.
+  fn take_global(self: &Rc<Self>, widget: &Widget) -> Option<Rc<Node>> {
+    let key = widget.global_key?;
+    let fits = |n: &Rc<Node>| {
+      let w = n.widget.borrow();
+      w.global_key == Some(key) && w.type_id == widget.type_id
+    };
+    let mut tree = self.tree.borrow_mut();
+    if let Some(i) = tree.inactive.iter().position(fits) {
+      return Some(tree.inactive.swap_remove(i));
+    }
+    let node = tree.global_keys.get(&key)?.upgrade().filter(fits)?;
+    drop(tree);
+    let mut up = Some(self.clone());
+    while let Some(n) = up {
+      if Rc::ptr_eq(&n, &node) {
+        return None;
+      }
+      up = n.parent.borrow().upgrade();
+    }
+    let parent = node.parent.borrow().upgrade()?;
+    // A parent in the middle of its own reconcile holds its children elsewhere.
+    let mut kids = parent.kids.try_borrow_mut().ok()?;
+    let at = kids.iter().position(|k| Rc::ptr_eq(k, &node))?;
+    kids.remove(at);
+    drop(kids);
+    parent.paint_dirty.set(true);
+    parent.mark_layout_dirty();
+    Some(node)
+  }
+
+  /// The topmost global-keyed nodes below this one.
+  fn collect_global(&self, out: &mut Vec<Rc<Node>>) {
+    for kid in self.kids.borrow().iter() {
+      if kid.widget.borrow().global_key.is_some() {
+        out.push(kid.clone());
+      } else {
+        kid.collect_global(out);
+      }
+    }
+  }
+
+  /// Unmounts the global-keyed nodes no widget took over in this pass.
+  fn drop_inactive(&self) {
+    loop {
+      let inactive = std::mem::take(&mut self.tree.borrow_mut().inactive);
+      if inactive.is_empty() {
+        return;
+      }
+      // Dropping may unmount global-keyed descendants into the list again.
+      drop(inactive);
+    }
+  }
+
   /// Advances active declarative animations and rebuilds nodes whose signals changed;
   /// clean nodes are only walked. Returns whether anything was rebuilt.
   pub fn update(self: &Rc<Self>) -> bool {
     crate::anim::tick_animations();
     crate::scroll::tick_scroll_animations();
-    self.update_inner()
+    let rebuilt = self.update_inner();
+    self.drop_inactive();
+    rebuilt
   }
 
   fn update_inner(self: &Rc<Self>) -> bool {
@@ -475,7 +581,7 @@ impl Node {
       pointer::begin_frame();
       text_edit::begin_ime_frame();
       app::begin_hover_cursor_frame();
-      crate::widgets_extra::begin_drag_frame();
+      crate::drag::begin_frame();
       crate::accessibility::begin_frame();
     }
     let mut overlays = VecDeque::new();
@@ -526,7 +632,7 @@ impl Node {
     pointer::begin_frame();
     text_edit::begin_ime_frame();
     app::begin_hover_cursor_frame();
-    crate::widgets_extra::begin_drag_frame();
+    crate::drag::begin_frame();
     crate::accessibility::begin_frame();
     let mut overlays = VecDeque::new();
     self.walk_paint(
@@ -643,7 +749,7 @@ impl Node {
             focus::mark_modal_barrier();
           }
           WalkEvent::DropTarget(r, cb) => {
-            crate::widgets_extra::register_drop_target(r, cb);
+            crate::drag::register_target(r, cb);
           }
           WalkEvent::Semantics(reg) => {
             crate::accessibility::register(reg);
@@ -701,13 +807,22 @@ impl Node {
 
 impl Drop for Node {
   fn drop(&mut self) {
-    self.tree.borrow_mut().removed_layers.push(self.layer_id);
     let widget = self.widget.get_mut().clone();
+    {
+      let mut tree = self.tree.borrow_mut();
+      tree.removed_layers.push(self.layer_id);
+      if let Some(key) = widget.global_key
+        && tree.global_keys.get(&key).is_some_and(|w| w.upgrade().is_none())
+      {
+        tree.global_keys.remove(&key);
+      }
+    }
     let context = self.context.get_mut().clone();
     widget.element.dispose(&NodeCx {
       context: &context,
       state: &self.state,
       repaint: &self.paint_dirty,
+      node: Weak::new(),
     });
   }
 }

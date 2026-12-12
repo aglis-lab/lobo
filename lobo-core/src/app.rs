@@ -100,6 +100,14 @@ pub fn set_cursor_icon(icon: CursorIcon) {
   CURSOR_ICON.with(|c| c.set(icon));
 }
 
+/// Exchanges this window's hover cursor with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut Option<CursorIcon>) {
+  HOVER_CURSOR_ICON.with(|c| {
+    let mine = c.replace(*other);
+    *other = mine;
+  });
+}
+
 pub(crate) fn begin_hover_cursor_frame() {
   HOVER_CURSOR_ICON.with(|c| c.set(None));
 }
@@ -108,9 +116,14 @@ pub(crate) fn set_hover_cursor_icon(icon: CursorIcon) {
   HOVER_CURSOR_ICON.with(|c| c.set(Some(icon)));
 }
 
-/// Returns the currently requested [`CursorIcon`].
+/// Returns the currently requested [`CursorIcon`]: a running drag's, else the pointer
+/// region's under the pointer, else a hovered widget's, else the one set with
+/// [`set_cursor_icon`].
 pub fn current_cursor_icon() -> CursorIcon {
-  HOVER_CURSOR_ICON.with(Cell::get).unwrap_or_else(|| CURSOR_ICON.with(Cell::get))
+  crate::drag::cursor()
+    .or_else(crate::pointer::region_cursor)
+    .or_else(|| HOVER_CURSOR_ICON.with(Cell::get))
+    .unwrap_or_else(|| CURSOR_ICON.with(Cell::get))
 }
 
 /// Returns the initial window size configured on [`App`], if any.

@@ -1,17 +1,20 @@
 //! A game-engine editor built with lobo on the `wgpu` backend: menu bar, toolbar, scene
-//! hierarchy, a software-3D viewport, asset browser and inspector, all driven by signals.
+//! hierarchy, a software-3D viewport, asset browser, console and inspector, all driven by
+//! signals, in dockable panels (`lobo::dock`) whose layout is saved between runs.
 //!
 //! `cargo run -p renderer-gpu --release --example editor` opens a window;
 //! `... --example editor -- --png out.png` renders one frame headlessly on the GPU.
 
 mod assets;
 mod chrome;
+mod dock;
 mod hierarchy;
 mod icons;
 mod inspector;
 mod scene;
 mod viewport;
 
+use lobo::dock::{DockArea, DockController};
 use lobo::*;
 use lobo_renderer_gpu::GpuRenderer;
 
@@ -257,34 +260,19 @@ fn editor_theme() -> ThemeData {
 #[derive(Widget)]
 struct Editor {
   state: EditorState,
+  dock: DockController,
 }
 
 impl Element for Editor {
   fn build(&self, _: &Context) -> Option<Widget> {
     let s = &self.state;
-    let centre = ui!(Column {
-      cross_axis_alignment: CrossAxisAlignment::Stretch,
-      children: [
-        Expanded { child: viewport::Viewport { state: s.clone() } },
-        hline(),
-        SizedBox { height: 206.0, child: assets::AssetBrowser { state: s.clone() } },
-      ],
-    });
-    let main = ui!(Row {
-      cross_axis_alignment: CrossAxisAlignment::Stretch,
-      children: [
-        SizedBox { width: 280.0, child: hierarchy::Hierarchy { state: s.clone() } },
-        Expanded { child: centre },
-        Container { width: 4.0, color: BG },
-        SizedBox { width: 316.0, child: inspector::Inspector { state: s.clone() } },
-      ],
-    });
+    let main = ui!(DockArea { controller: self.dock.clone(), area: "main", theme: dock::theme() });
     let window = ui!(Column {
       cross_axis_alignment: CrossAxisAlignment::Stretch,
       children: [
-        chrome::MenuBar { state: s.clone() },
+        chrome::MenuBar { state: s.clone(), dock: self.dock.clone() },
         hline(),
-        chrome::Toolbar { state: s.clone() },
+        chrome::Toolbar { state: s.clone(), dock: self.dock.clone() },
         hline(),
         Expanded { child: main },
         chrome::StatusBar { state: s.clone() },
@@ -313,12 +301,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   let mut args = std::env::args().skip(1);
   if args.next().as_deref() == Some("--png") {
     let out = args.next().unwrap_or_else(|| "editor.png".to_string());
-    let png = render_png(ui!(Editor { state }), 1280, 800)?;
+    // The default layout, not the saved one, so the image is always the same.
+    let dock = dock::controller(&state, false);
+    let png = render_png(ui!(Editor { state, dock }), 1280, 800)?;
     std::fs::write(&out, png)?;
     println!("rendered 1280x800 editor to {out}");
     return Ok(());
   }
-  run_app(ui!(Editor { state }))
+  let dock = dock::controller(&state, true);
+  run_app(ui!(Editor { state, dock: dock.clone() }))?;
+  // Save a layout change made just before quitting.
+  dock.flush();
+  Ok(())
 }
 
 /// Renders `widget` once on a headless GPU canvas and encodes it as PNG.

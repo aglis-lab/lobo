@@ -50,6 +50,11 @@ thread_local! {
     RefCell::new(Signal::new(MediaQueryData::default()));
 }
 
+/// Exchanges this window's media query signal with `other` (see `window`).
+pub(crate) fn swap_window_state(other: &mut Signal<MediaQueryData>) {
+  HOST_MEDIA_QUERY.with(|m| std::mem::swap(&mut *m.borrow_mut(), other));
+}
+
 /// Returns the current host [`MediaQueryData`], subscribing the caller if inside a reactive build.
 pub fn host_media_query() -> MediaQueryData {
   HOST_MEDIA_QUERY.with(|m| m.borrow().get())

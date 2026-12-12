@@ -423,7 +423,7 @@ impl Eq for EventKey {}
 pub type EventCallback = Rc<dyn Fn(&EventKey)>;
 
 #[derive(Clone)]
-struct EventRegistration {
+pub(crate) struct EventRegistration {
   callback: EventCallback,
   focus_id: Option<String>,
 }
@@ -431,6 +431,16 @@ struct EventRegistration {
 thread_local! {
   static LISTENERS: RefCell<Vec<EventRegistration>> = const { RefCell::new(Vec::new()) };
   static CURRENT_FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Exchanges this window's key listeners and focused id with `listeners` and `focus`
+/// (see `window`).
+pub(crate) fn swap_window_state(
+  listeners: &mut Vec<EventRegistration>,
+  focus: &mut Option<String>,
+) {
+  LISTENERS.with(|l| std::mem::swap(&mut *l.borrow_mut(), listeners));
+  CURRENT_FOCUS.with(|f| std::mem::swap(&mut *f.borrow_mut(), focus));
 }
 
 pub trait IntoEventListener {

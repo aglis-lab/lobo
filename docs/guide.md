@@ -33,6 +33,16 @@ lobo (public crate: re-exports lobo-core + winit / RenderThread / Web / Android 
 - Use `Form` + `FormController` with `TextField { validator: ..., error_text: ... }` for validated forms.
 - Use `ListViewBuilder` and `GridView` for index-anchored virtualized 10k–100k+ lists and grids (both fixed `item_extent` and dynamic variable-height rows when `item_extent` is omitted), with `ScrollController` (`jump_to_index`, `animate_to_index`, `animate_to`, `ScrollAlignment`) rendering only the visible window around the target without intermediate items.
 
+## Docking & Building Custom Widgets
+
+- `lobo::dock` gives IDE-style dockable panels: register panels in a `PanelRegistry`, describe the arrangement as a `DockLayout`, and show it with `DockArea { controller: DockController::new(..), area: "main" }`. Users drag tabs to dock, split, float and maximize them; the layout is plain data saved as JSON. See [docking.md](docking.md) and `examples/dock_demo.rs`.
+- The pieces docking is built from are public, for your own widgets:
+  - `lobo::drag::{start, update, finish, cancel, current, is_active, set_cursor}` run a drag with any payload (`Rc<dyn Any>`) and a ghost; `DragTarget { can_accept, on_enter, on_move, on_leave, on_drop }` receives it (`DragData::get::<T>()`, `position()`); `Draggable` is the ready-made source.
+  - `PointerListener { on_event, cursor }` gets every pointer event of every button over its child (a handled primary press captures the pointer); a primitive widget can listen over any sub-rect with `PaintCx::listen_pointer(slot, rect, cursor, handler)`.
+  - `NodeCx::relayout()` gives a `Relayout` handle that re-runs a node's layout without rebuilding it (e.g. while a splitter or resize handle is dragged).
+  - `Widget::with_global_key(key)` keeps a widget's node, state and focus when a rebuild moves it to another parent.
+  - `SecondaryWindow { id, title, rect, child, on_change, on_close }` opens another OS window on desktop while it is mounted (`multi_window_supported()` tells whether the host can).
+
 ## Running on Every Platform
 
 ### Desktop (macOS, Linux, Windows)

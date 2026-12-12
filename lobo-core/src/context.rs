@@ -114,7 +114,9 @@ impl Context {
   }
 
   /// Whether both are the same context (same store and same scope chain), not just equal.
-  pub(crate) fn same(&self, other: &Context) -> bool {
+  /// A widget that provides values in `Element::scope` uses it to keep giving its subtree
+  /// the same child context while its parent's context is unchanged.
+  pub fn same(&self, other: &Context) -> bool {
     Rc::ptr_eq(&self.inner, &other.inner)
       && match (&self.scope, &other.scope) {
         (None, None) => true,
@@ -314,6 +316,7 @@ pub struct Widget {
   name: &'static str,
   pub(crate) type_id: TypeId,
   pub(crate) key: Option<u64>,
+  pub(crate) global_key: Option<u64>,
 }
 
 impl Widget {
@@ -338,6 +341,16 @@ impl Widget {
     self.key = Some(hasher.finish());
     self
   }
+
+  /// Identifies this widget in the whole tree, like Flutter's `GlobalKey`. When a rebuild
+  /// moves it to another parent, its node moves with it and keeps its state, focus and
+  /// subtree, instead of being unmounted and mounted fresh. Use each global key once.
+  /// It is also the widget's sibling key (see `with_key`).
+  pub fn with_global_key<K: Hash + 'static>(self, key: K) -> Self {
+    let mut keyed = self.with_key(key);
+    keyed.global_key = keyed.key;
+    keyed
+  }
 }
 
 impl<E: Element + 'static> From<E> for Widget {
@@ -349,6 +362,7 @@ impl<E: Element + 'static> From<E> for Widget {
       name: base.rsplit("::").next().unwrap_or(base),
       type_id: TypeId::of::<E>(),
       key: None,
+      global_key: None,
     }
   }
 }
@@ -421,13 +435,18 @@ pub fn dispatch_key_event(key: char) -> EventResult {
 }
 
 /// Like `dispatch_key_event`, with modifiers (raw mode reports Ctrl / Alt / Shift).
+/// Escape first cancels a running drag; Ctrl+Tab goes to the listeners (tab switching).
 pub fn dispatch_event(event: &EventKey) -> EventResult {
+  if event.key == keys::ESCAPE && crate::drag::is_active() {
+    crate::drag::cancel();
+    return EventResult::Handled;
+  }
   match event.key {
-    keys::TAB => {
+    keys::TAB if !event.modifiers.ctrl => {
       focus::next();
       return EventResult::Handled;
     }
-    keys::BACK_TAB => {
+    keys::BACK_TAB if !event.modifiers.ctrl => {
       focus::previous();
       return EventResult::Handled;
     }

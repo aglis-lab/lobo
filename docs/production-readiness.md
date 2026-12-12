@@ -8,8 +8,8 @@ does not cover.
 **Target**: one codebase for desktop (macOS, Linux, Windows), web (`wasm32-unknown-unknown`), and
 mobile (iOS, Android; standalone and embedded in a native app), enforcing both core invariants:
 
-- **Work off the UI thread.** Heavy CPU/IO runs via `lobo::off_thread` / `lobo::off_thread_async`
-  on Tokio's multi-thread pool, delivering `Send` results back to UI-thread `Signal`s with automatic
+- **Work off the UI thread.** Heavy CPU/blocking work runs via `lobo::worker::run` /
+  `lobo::worker::run_async` on Tokio's multi-thread pool, delivering `Send` results back to UI-thread `Signal`s with automatic
   `Provider` unmount cancellation.
 - **Rendering off the UI thread.** Raster and present run on the dedicated `lobo-render` thread
   (desktop) or a Web Render Worker driving `OffscreenCanvas` via zero-copy binary `Frame` transfer
@@ -68,7 +68,7 @@ Paths are relative to the repository root.
 
 | # | Blocker | Status | Implementation |
 |---|---|---|---|
-| 1 | Async runtime & work off UI thread | **Done** | `lobo-core/src/executor.rs` (`UiExecutor`, `off_thread`, `off_thread_async`), `web-time`, wasm32 `wasm-bindgen-futures` + cooperative abort, `lobo::exit()` wired in `Engine` |
+| 1 | Async runtime & work off UI thread | **Done** | `lobo-core/src/executor.rs` (`UiExecutor`), `lobo-core/src/worker.rs` (`worker::run`, `worker::run_async`), `web-time`, wasm32 `wasm-bindgen-futures` + cooperative abort, `lobo::exit()` wired in `Engine` |
 | 2 | Off-UI-thread render thread | **Done** | Shared `ParleyTextShaper`/`MeasureRenderer` in `renderer/src/text_shaper.rs`, owned `Send` `Frame`, bounded 1-slot latest-wins `RenderThread` in `src/render_thread.rs`, split UI/Render `PerfOverlay`, thread-safe `MacPresenter` (`src/present.rs`) |
 | 3 | Host-driven / embeddable `Engine` & crate boundary | **Done** | `lobo-core/src/engine.rs` (`Engine`, `EngineTick`, `ViewportMeasurer`); windowing and backends live in the `lobo` crate, `lobo-core` stays strictly declarative |
 | 4 | Full text input, clipboard, multi-line & IME | **Done** | `lobo-core/src/text_edit.rs`, `lobo-core/src/clipboard.rs`, `src/clipboard.rs`, `lobo-core/src/material/text_field.rs`, `lobo-core/src/material/form.rs`, `WindowEvent::Ime` + `set_ime_allowed` + `set_ime_cursor_area` |

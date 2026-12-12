@@ -1,0 +1,10 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "lobo-landing-page",
+	"compatibility_date": "2026-12-01",
+	"assets": {
+		"directory": "./dist",
+		"not_found_handling": "404-page"
+	},
+	"routes": [{ "pattern": "lobo.kinetistack.com", "custom_domain": true }]
+}

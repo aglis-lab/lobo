@@ -1,5 +1,5 @@
 //! Raster [`Image`] widget supporting in-memory [`ImageData`], compressed PNG bytes,
-//! and file paths decoded off the UI thread via [`crate::off_thread`].
+//! and file paths decoded off the UI thread via [`crate::worker::run`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -188,7 +188,7 @@ impl Element for Image {
           if tokio::runtime::Handle::try_current().is_ok() {
             let status_sig = status.clone();
             st.slot.restart(async move {
-              match crate::off_thread(move || decode_png_rgba(&bytes)).await {
+              match crate::worker::run(move || decode_png_rgba(&bytes)).await {
                 Ok(Ok(data)) => {
                   cache_insert(key, data.clone());
                   status_sig.set(LoadStatus::Ready(data));
@@ -221,7 +221,7 @@ impl Element for Image {
           if tokio::runtime::Handle::try_current().is_ok() {
             let status_sig = status.clone();
             st.slot.restart(async move {
-              let decoded = crate::off_thread(move || {
+              let decoded = crate::worker::run(move || {
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 decode_png_rgba(&bytes)
               })

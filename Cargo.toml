@@ -8,7 +8,7 @@ repository = "https://github.com/aglis-lab/lobo"
 readme = "README.md"
 keywords = ["gui", "ui", "flutter", "widgets", "material"]
 categories = ["gui"]
-exclude = [".claude/", ".github/", ".env.example", "mobile/", "include/", "scripts/", "docs/"]
+exclude = [".claude/", "landing-page/", ".github/", ".env.example", "mobile/", "include/", "scripts/", "docs/"]
 
 [features]
 default = ["cpu"]

@@ -35,6 +35,7 @@ mod virtual_list;
 mod widget;
 mod widgets_extra;
 mod window;
+pub mod worker;
 
 // Re-exported so `#[derive(Model)]` output can name them without an extra dependency.
 pub use serde;
@@ -59,7 +60,7 @@ pub use context::*;
 pub use custom_paint::{CustomPaint, CustomPainter, Painter};
 pub use drag::{DRAG_THRESHOLD, DragData, DragFilter, DragTarget, Draggable};
 pub use engine::{Engine, EngineTick, ViewportMeasurer};
-pub use executor::{UiExecutor, off_thread, off_thread_async};
+pub use executor::UiExecutor;
 pub use image::{Image, ImageSource, decode_png_rgba};
 pub use layout::{Constraints, Flex, FlexFit, LayoutCx, PaintCx, focus};
 pub use material::*;

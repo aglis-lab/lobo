@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Lobo</title>
+  <!-- Dark-background version: white wolf on a deep indigo moon. -->
+  <defs>
+    <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#312e81"/>
+    </linearGradient>
+    <clipPath id="frame">
+      <circle cx="64" cy="70" r="54"/>
+      <rect width="128" height="70"/>
+    </clipPath>
+  </defs>
+  <circle fill="url(#moon)" cx="64" cy="70" r="54"/>
+  <path fill="#f8fafc" clip-path="url(#frame)"
+        d="M85 4 Q90 5 94 11 Q97 17 98 25 L108 19.5 Q111 18.5 110.5 22 C109 32 104 44 106 58 C108 72 112 86 113 130 L4 130 L4 112 C38 104 51 92 55 68 L45.5 55.5 Q43.5 53 46.5 52 L61 44 C64 36 74 26 80 14 Q82 5 85 4 Z"/>
+</svg>

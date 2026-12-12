@@ -25,11 +25,10 @@ set custom response headers.
      fallback using `Limits::downlevel_webgl2_defaults()`).
    - If the host browser does not support `OffscreenCanvas` transfer, `lobo` falls back
      transparently to rendering on the main thread's canvas.
-3. **Background work (`off_thread`)**:
-   - Without COOP/COEP, `lobo::off_thread` yields between turns on the browser event loop (and
-     dedicated worker jobs can communicate over structured-clone message channels).
-   - Apps deployed with COOP/COEP headers can optionally enable `wasm` threads in their build
-     flags without changing any Lobo widget code.
+3. **Background work (`worker::run`)**:
+   - There are no worker threads on `wasm32`: `lobo::worker::run` / `run_async` yield once to
+     the browser event loop, then run the work on the main thread. Very heavy work should be
+     split into chunks or moved into a dedicated Web Worker owned by the app.
 4. **CPU backend (`vello_cpu`)**:
    - `vello_cpu`'s `multithreading` feature is gated to `#[cfg(not(target_arch = "wasm32"))]`
      so the CPU backend compiles cleanly on standard single-threaded `wasm32-unknown-unknown`.

@@ -17,12 +17,12 @@ lobo (public crate: re-exports lobo-core + winit / RenderThread / Web / Android 
 
 - **UI Thread**: Runs `Engine` — processes input/IME/resize/accessibility actions, polls UI-thread async tasks (`UiExecutor`), rebuilds dirty `Signal` readers, lays out dirty relayout boundaries using `ParleyMeasurer`, records changed display lists into `Scene`, emits an owned `Send` `Frame` and incremental `AccessibilityUpdate`.
 - **Render Thread**: Owns the concrete `GpuRenderer` / `PixmapRenderer` and OS surface (`IOSurface`/`CALayer`, `wgpu::Surface`, `softbuffer`, or Web Worker `OffscreenCanvas`). Receives `Frame`s over a bounded latest-wins mailbox so a slow raster pass never blocks UI input or layout.
-- **Background Worker Pool**: Heavy CPU or I/O work runs via `lobo::off_thread(|| ...)` or `lobo::off_thread_async(async { ... })` on Tokio's multi-thread pool and delivers `Send` results back to UI-thread `Signal`s, waking the event loop automatically.
+- **Worker Pool**: Tokio's multi-thread runtime. It drives timers and sockets awaited by UI-thread tasks (so plain async I/O needs no worker), and runs heavy CPU or blocking work via `lobo::worker::run(|| ...)` or `lobo::worker::run_async(fut)`, delivering `Send` results back to UI-thread `Signal`s and waking the event loop automatically.
 
 ## Reactive State & Concurrency
 
 - `Signal<T>` is thread-local and cheap to clone. Reading with `.get()` inside `build`/`layout`/`paint` subscribes the current `Node`; `.peek()` reads without subscribing; `.set(v)` notifies subscribers only when `v` changed.
-- `Provider` scopes shared state to a subtree and owns a `TaskGroup`: any task spawned inside that subtree (including `off_thread` work, `Slot::restart`, and `RunLatest`) is cancelled automatically when the `Provider` unmounts.
+- `Provider` scopes shared state to a subtree and owns a `TaskGroup`: any task spawned inside that subtree (including `worker::run` work, `Slot::restart`, and `RunLatest`) is cancelled automatically when the `Provider` unmounts.
 
 ## Navigation, Overlays & Forms
 

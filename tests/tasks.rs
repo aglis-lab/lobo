@@ -171,7 +171,7 @@ fn a_provider_rebuild_does_not_abort_its_tasks() {
 }
 
 #[test]
-fn ui_executor_runs_off_thread_work_and_wakes_host() {
+fn ui_executor_runs_worker_tasks_and_wakes_host() {
   use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -191,7 +191,7 @@ fn ui_executor_runs_off_thread_work_and_wakes_host() {
   exec.enter(|| {
     let tid_sig = worker_tid.clone();
     spawn(async move {
-      let tid = off_thread(|| {
+      let tid = worker::run(|| {
         std::thread::sleep(Duration::from_millis(15));
         std::thread::current().id()
       })
@@ -202,7 +202,7 @@ fn ui_executor_runs_off_thread_work_and_wakes_host() {
 
     let sum_sig = async_sum.clone();
     spawn(async move {
-      let v = off_thread_async(async {
+      let v = worker::run_async(async {
         tokio::time::sleep(Duration::from_millis(15)).await;
         42u32
       })
@@ -221,14 +221,14 @@ fn ui_executor_runs_off_thread_work_and_wakes_host() {
     std::thread::sleep(Duration::from_millis(5));
   }
 
-  assert_ne!(worker_tid.peek(), None, "off_thread should finish");
-  assert_ne!(worker_tid.peek(), Some(ui_tid), "off_thread must run off the UI thread");
+  assert_ne!(worker_tid.peek(), None, "worker::run should finish");
+  assert_ne!(worker_tid.peek(), Some(ui_tid), "worker::run must run off the UI thread");
   assert_eq!(async_sum.peek(), 42);
   assert!(wakes.load(Ordering::SeqCst) > 0, "completions must wake host event loop");
 }
 
 #[test]
-fn off_thread_work_is_cancelled_when_provider_unmounts() {
+fn worker_task_is_cancelled_when_provider_unmounts() {
   let done = Signal::new(false);
   let shown = Signal::new(true);
   let mut exec = UiExecutor::new(|| {}).unwrap();
@@ -241,7 +241,7 @@ fn off_thread_work_is_cancelled_when_provider_unmounts() {
         start: move || {
           let d = d.clone();
           spawn(async move {
-            let val = off_thread(|| {
+            let val = worker::run(|| {
               std::thread::sleep(Duration::from_millis(40));
               true
             })
@@ -266,7 +266,7 @@ fn off_thread_work_is_cancelled_when_provider_unmounts() {
   exec.poll();
   std::thread::sleep(Duration::from_millis(80));
   exec.poll();
-  assert!(!done.peek(), "unmounted provider must discard off_thread result");
+  assert!(!done.peek(), "unmounted provider must discard the worker result");
 }
 
 #[test]

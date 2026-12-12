@@ -230,7 +230,7 @@ fn modal_dialog_blocks_clicks_behind_scrim_traps_focus_and_dismisses() {
 }
 
 #[test]
-fn scaffold_messenger_queues_and_auto_dismisses_and_image_decodes_off_thread() {
+fn scaffold_messenger_queues_and_auto_dismisses_and_image_decodes_on_a_worker() {
   global_events.clear();
   clear_pointer_state();
 

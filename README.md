@@ -7,7 +7,7 @@ Lobo is a Flutter-inspired declarative Rust UI framework targeting desktop (macO
 - **Declarative widgets & `ui!` macro**: Flutter-style widget trees (`#[derive(Widget)]`, `ui!`), keyed reconciliation, and Material 3 components across Actions, Communication, Containment, Navigation, Selection, Text Inputs, Forms, Pickers, DataTable, Stepper, and virtualized lists/grids.
 - **Fine-grained reactive state**: Single-threaded, thread-local `Signal<T>` and `Observer` tracking rebuild only the nodes that read changed values, with relayout boundaries (`SizedBox`, `ListView`, `ListViewBuilder`, `GridView`, `AppBar`, `Scaffold`) avoiding full-tree layout.
 - **Off-UI-thread work & rendering**:
-  - Background CPU/IO work runs via `lobo::off_thread` / `lobo::off_thread_async` on a multi-thread runtime, returning `Send` values back to UI-thread `Signal`s and cancelling automatically when the owning `Provider` unmounts.
+  - Async I/O is awaited directly in UI-thread tasks; heavy CPU or blocking work runs on a worker pool via `lobo::worker::run` / `lobo::worker::run_async`, returning `Send` values back to UI-thread `Signal`s and cancelling automatically when the owning `Provider` unmounts.
   - Rendering runs off the UI thread on a dedicated `lobo-render` thread (desktop) or Web Render Worker (`OffscreenCanvas`, zero COOP/COEP headers required) driven by owned, `Send` binary-encodable `Frame` batches from a retained `Scene`.
 - **Two rendering backends**: `lobo-renderer-cpu` (`vello_cpu` + `parley`) and `lobo-renderer-gpu` (`wgpu` SDF shapes, color emoji + monochrome glyph atlases, image quads, rounded clips, opacity layers, automatic GPU→CPU fallback).
 - **Full input & accessibility**: Cursor navigation, range selection, clipboard, multi-line `TextField`, IME preedit/commit, multi-touch with tap-vs-scroll disambiguation, fling & overscroll bounce physics, `MediaQuery` / `SafeArea`, `Navigator` / `Overlay` / modal focus trapping, and a cross-platform semantic accessibility tree (Desktop adapter, Web ARIA Shadow DOM, iOS `UIAccessibility`, Android `AccessibilityNodeProvider`).
@@ -27,8 +27,8 @@ Lobo is a Flutter-inspired declarative Rust UI framework targeting desktop (macO
 
 ```rust
 use lobo::{
-  App, Column, Context, Element, FilledButton, Padding, Signal, Text, ThemeData, ThemeMode,
-  Widget, run_app, ui,
+  App, Column, Container, Context, Element, FilledButton, Padding, Signal, Text, ThemeData,
+  ThemeMode, Widget, run_app, ui,
 };
 
 #[derive(Widget)]
@@ -39,16 +39,18 @@ struct Counter {
 impl Element for Counter {
   fn build(&self, _cx: &Context) -> Option<Widget> {
     let inc = self.count.clone();
-    Some(ui!(Column {
+    Some(ui!(Container {
       padding: Padding::all(24.0),
-      spacing: 12.0,
-      children: [
-        Text { text: format!("Count: {}", self.count.get()) },
-        FilledButton {
-          on_pressed: move || inc.set(inc.peek() + 1),
-          child: Text { text: "Increment" },
-        },
-      ],
+      child: Column {
+        spacing: 12.0,
+        children: [
+          Text { text: format!("Count: {}", self.count.get()) },
+          FilledButton {
+            on_pressed: move || inc.set(inc.peek() + 1),
+            child: Text { text: "Increment" },
+          },
+        ],
+      },
     }))
   }
 }

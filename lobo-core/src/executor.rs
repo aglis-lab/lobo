@@ -1,11 +1,11 @@
-//! Platform-independent UI-thread executor and background off-thread execution pool.
+//! Platform-independent UI-thread executor and the background runtime behind [`crate::worker`].
 //!
 //! - **Native**: a shared multi-thread Tokio runtime supplies background worker threads,
 //!   timers, and IO drivers, while each UI thread owns a `LocalSet` for `!Send` UI tasks
 //!   that touch `Signal`s directly. Polling `UiExecutor` never blocks the OS event loop
-//!   and wakes the host whenever any timer, IO future, or `off_thread` task completes.
+//!   and wakes the host whenever any timer, IO future, or [`crate::worker`] task completes.
 //! - **Web (`wasm32`)**: UI tasks run on the browser microtask queue via
-//!   `wasm-bindgen-futures`, and `off_thread` yields / dispatches to a worker when configured.
+//!   `wasm-bindgen-futures`; [`crate::worker`] work runs on the main thread.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -76,67 +76,17 @@ mod native {
     /// Polls all ready UI-thread tasks once without blocking.
     ///
     /// Registers the host wake callback whenever any local task remains pending, so timers,
-    /// IO events, and `off_thread` completions automatically wake the host event loop.
+    /// IO events, and `worker` completions automatically wake the host event loop.
     pub fn poll(&mut self) {
       let _rt = self.bg.enter();
       let mut cx = Context::from_waker(&self.waker);
       let _ = Future::poll(self.local.as_mut(), &mut cx);
     }
   }
-
-  /// Aborts a background Tokio `JoinHandle` if the awaiting UI task is dropped (cancelled).
-  struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
-
-  impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-      if let Some(handle) = self.0.take() {
-        handle.abort();
-      }
-    }
-  }
-
-  /// Runs CPU-bound or blocking `work` off the UI thread on the background worker pool
-  /// and resolves its `Send` result back on the UI thread.
-  ///
-  /// If the awaiting UI task is cancelled (e.g. its owning `Provider` unmounts), the
-  /// background handle is aborted and its result is discarded.
-  pub async fn off_thread<F, T>(work: F) -> anyhow::Result<T>
-  where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-  {
-    let bg = background_runtime().map_err(anyhow::Error::msg)?;
-    let mut guard = AbortOnDrop(Some(bg.spawn_blocking(work)));
-    let handle = guard.0.as_mut().expect("handle present");
-    let res = handle.await.map_err(|e| anyhow::anyhow!("off_thread task failed: {e}"))?;
-    guard.0 = None;
-    Ok(res)
-  }
-
-  /// Runs a `Send` async future off the UI thread on the background multi-thread runtime
-  /// and resolves its result back on the UI thread.
-  ///
-  /// Dropping the returned future aborts the background task.
-  pub async fn off_thread_async<F, T>(fut: F) -> anyhow::Result<T>
-  where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-  {
-    let bg = background_runtime().map_err(anyhow::Error::msg)?;
-    let mut guard = AbortOnDrop(Some(bg.spawn(fut)));
-    let handle = guard.0.as_mut().expect("handle present");
-    let res = handle.await.map_err(|e| anyhow::anyhow!("off_thread_async task failed: {e}"))?;
-    guard.0 = None;
-    Ok(res)
-  }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-  use std::future::Future;
-  use std::pin::Pin;
-  use std::task::{Context, Poll};
-
   /// UI-thread async executor stub on `wasm32` (tasks run on the browser microtask queue).
   pub struct UiExecutor;
 
@@ -151,46 +101,11 @@ mod web {
 
     pub fn poll(&mut self) {}
   }
-
-  /// Yields once to the browser event loop so the UI stays responsive between chunks.
-  struct YieldOnce(bool);
-
-  impl Future for YieldOnce {
-    type Output = ();
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-      if self.0 {
-        Poll::Ready(())
-      } else {
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-      }
-    }
-  }
-
-  /// Runs `work` off the synchronous UI turn on `wasm32` (yielding to the browser event loop;
-  /// when running with COOP/COEP + Web Workers, apps may also post jobs to a worker pool).
-  pub async fn off_thread<F, T>(work: F) -> anyhow::Result<T>
-  where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-  {
-    YieldOnce(false).await;
-    Ok(work())
-  }
-
-  /// Runs a `Send` async future on `wasm32` without blocking the current UI turn.
-  pub async fn off_thread_async<F, T>(fut: F) -> anyhow::Result<T>
-  where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-  {
-    YieldOnce(false).await;
-    Ok(fut.await)
-  }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{UiExecutor, off_thread, off_thread_async};
+pub use native::UiExecutor;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::background_runtime;
 #[cfg(target_arch = "wasm32")]
-pub use web::{UiExecutor, off_thread, off_thread_async};
+pub use web::UiExecutor;

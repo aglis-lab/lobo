@@ -1,0 +1,806 @@
+---
+import { Code } from 'astro:components';
+import { Image } from 'astro:assets';
+import logoLight from '../assets/logo-light.svg';
+import logoDark from '../assets/logo-dark.svg';
+import showcaseLight from '../assets/shots/showcase-light.png';
+import showcaseDark from '../assets/shots/showcase-dark.png';
+import counterLight from '../assets/shots/counter-light.png';
+import counterDark from '../assets/shots/counter-dark.png';
+
+const repo = 'https://github.com/aglis-lab/lobo';
+const title = 'Lobo: declarative Rust UI for desktop, web and mobile';
+const description =
+	'Flutter-style widgets, fine-grained signals and ready-made components in Rust. Rendering and heavy work run off the UI thread on macOS, Linux, Windows, the web, iOS and Android.';
+const canonical = new URL('/', Astro.site).href;
+const install = `[dependencies]\nlobo = { git = "${repo}" }`;
+
+const counter = `use lobo::*;
+
+#[derive(Widget)]
+struct Counter {
+  count: Signal<i32>,
+}
+
+impl Element for Counter {
+  fn build(&self, _cx: &Context) -> Option<Widget> {
+    let inc = self.count.clone();
+    Some(ui!(Container {
+      padding: Padding::all(24.0),
+      child: Column {
+        spacing: 12.0,
+        children: [
+          Text { text: format!("Count: {}", self.count.get()) },
+          FilledButton {
+            on_pressed: move || inc.set(inc.peek() + 1),
+            child: Text { text: "Increment" },
+          },
+        ],
+      },
+    }))
+  }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  run_app(ui!(App {
+    title: "Counter",
+    home: Counter { count: Signal::new(0) },
+  }))
+}`;
+
+const features = [
+	{
+		title: 'Widgets are structs',
+		body: '#[derive(Widget)] and the ui! macro give you Flutter-style trees with named fields. Forget a required field and it fails to compile.',
+	},
+	{
+		title: 'Fine-grained signals',
+		body: 'Reading a Signal in build subscribes only that node. Setting it rebuilds only the readers, and fixed-size widgets stop layout from walking up the tree.',
+	},
+	{
+		title: 'Rendering off the UI thread',
+		body: 'A dedicated render thread on desktop and an OffscreenCanvas worker on the web. Frames are latest-wins, so a slow raster never blocks input.',
+	},
+	{
+		title: 'Background work built in',
+		body: 'Await I/O right on the UI thread; worker::run moves heavy work to a worker pool and hands the result back to a signal. Tasks are cancelled when the Provider that started them unmounts.',
+	},
+	{
+		title: 'CPU and GPU backends',
+		body: 'vello_cpu for software rendering, wgpu for the GPU (WebGPU and WebGL2 on the web), with automatic fallback to CPU when both are enabled.',
+	},
+	{
+		title: 'Accessible by default',
+		body: 'Widgets publish roles, labels and actions to one semantic tree, bridged to the desktop adapter, ARIA on the web, UIAccessibility and Android.',
+	},
+	{
+		title: 'Real text input',
+		body: 'Multi-line editing, selection, clipboard, IME composition and soft-keyboard hints, on every platform.',
+	},
+	{
+		title: 'Batteries included',
+		body: 'All 28 Material catalog entries, virtualized lists for 100k+ rows, date and time pickers, data tables, animations and IDE-style docking.',
+	},
+];
+
+const platforms = [
+	{ name: 'macOS', how: 'run_app', note: 'winit window, IOSurface present' },
+	{ name: 'Linux', how: 'run_app', note: 'winit window, softbuffer or wgpu' },
+	{ name: 'Windows', how: 'run_app', note: 'winit window, softbuffer or wgpu' },
+	{ name: 'Web', how: 'run_web', note: 'canvas + worker, no COOP/COEP' },
+	{ name: 'iOS', how: 'LoboView.swift', note: 'embedded through the C ABI' },
+	{ name: 'Android', how: 'run_android', note: 'GameActivity or LoboView.kt' },
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<link rel="canonical" href={canonical} />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="sitemap" href="/sitemap-index.xml" />
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:url" content={canonical} />
+		<meta name="twitter:card" content="summary" />
+		<meta name="color-scheme" content="dark light" />
+		<script is:inline>
+			// Same storage key as the docs (Starlight), so both remember one choice.
+			(() => {
+				const stored = localStorage.getItem('starlight-theme');
+				const light = stored ? stored === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
+				document.documentElement.dataset.theme = light ? 'light' : 'dark';
+			})();
+		</script>
+	</head>
+	<body>
+		<a class="skip" href="#main">Skip to content</a>
+		<header class="nav">
+			<div class="wrap nav-inner">
+				<a class="brand" href="/" aria-label="Lobo home">
+					<img class="on-light" src={logoLight.src} alt="" width="26" height="26" />
+					<img class="on-dark" src={logoDark.src} alt="" width="26" height="26" />
+					<span>Lobo</span>
+				</a>
+				<nav aria-label="Main">
+					<a href="/docs/getting-started/introduction/">Docs</a>
+					<a href="/docs/widgets/catalog/">Widgets</a>
+					<a href="/docs/platforms/desktop/">Platforms</a>
+					<a href={repo} class="icon-link" aria-label="Lobo on GitHub">
+						<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"
+							><path
+								fill="currentColor"
+								d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+							></path></svg
+						>
+					</a>
+					<button class="icon-link theme-toggle" type="button" aria-label="Toggle light and dark theme">
+						<svg class="on-dark" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+							><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"></circle><path
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
+							></path></svg
+						>
+						<svg class="on-light" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+							><path
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linejoin="round"
+								d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg
+						>
+					</button>
+				</nav>
+			</div>
+		</header>
+
+		<main id="main">
+			<section class="hero wrap">
+				<div class="hero-copy">
+					<p class="pill">v0.1.0 · MIT · pre-release</p>
+					<h1>Declarative UI in Rust, for every screen.</h1>
+					<p class="lede">
+						Lobo gives you Flutter-style widgets, fine-grained signals and a full set of
+						ready-made components. Rendering and heavy work run on their own threads, so the UI
+						stays responsive on macOS, Linux, Windows, the web, iOS and Android.
+					</p>
+					<div class="actions">
+						<a class="btn primary" href="/docs/getting-started/introduction/">Get started</a>
+						<a class="btn" href={repo}>View on GitHub</a>
+					</div>
+					<div class="install">
+						<pre><code>{install}</code></pre>
+						<button type="button" class="copy" data-copy={install} aria-label="Copy dependency line"
+							>Copy</button
+						>
+					</div>
+				</div>
+				<figure class="window">
+					<div class="window-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+					<Image class="on-light" src={showcaseLight} alt="An inbox screen built with Lobo widgets: app bar, buttons, filter chips, a text field, switch, checkbox, slider, a card with list tiles and a navigation bar, in the light theme." widths={[440, 880]} sizes="(max-width: 900px) 90vw, 440px" loading="eager" />
+					<Image class="on-dark" src={showcaseDark} alt="The same inbox screen in the dark theme." widths={[440, 880]} sizes="(max-width: 900px) 90vw, 440px" loading="eager" />
+					<figcaption>Rendered by Lobo's CPU backend. Not a mockup.</figcaption>
+				</figure>
+			</section>
+
+			<section class="section wrap code-section" aria-labelledby="code-title">
+				<div class="section-head">
+					<h2 id="code-title">A widget is a struct. State is a signal.</h2>
+					<p>
+						Describe the UI for the current state. When a signal changes, Lobo rebuilds the nodes
+						that read it and redraws only the pixels that changed.
+					</p>
+				</div>
+				<div class="code-grid">
+					<div class="code-card">
+						<div class="code-label">src/main.rs</div>
+						<Code code={counter} lang="rust" themes={{ light: 'github-light', dark: 'github-dark-default' }} defaultColor={false} />
+					</div>
+					<div class="code-side">
+						<figure class="window small">
+							<div class="window-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+							<Image class="on-light" src={counterLight} alt="The counter app: the text Count: 3 above an Increment button, light theme." widths={[360, 720]} sizes="360px" />
+							<Image class="on-dark" src={counterDark} alt="The counter app in the dark theme." widths={[360, 720]} sizes="360px" />
+						</figure>
+						<ul class="points">
+							<li><strong>Checked at compile time.</strong> ui! fields are real struct fields; missing or misspelled ones are errors.</li>
+							<li><strong>No diffing the world.</strong> <code>count.get()</code> subscribes this node only. <code>peek()</code> reads without subscribing.</li>
+							<li><strong>Themed out of the box.</strong> Light and dark themes follow the OS by default.</li>
+						</ul>
+						<a class="more" href="/docs/getting-started/first-app/">Build your first app →</a>
+					</div>
+				</div>
+			</section>
+
+			<section class="section wrap" aria-labelledby="features-title">
+				<div class="section-head">
+					<h2 id="features-title">Everything a real app needs</h2>
+					<p>The parts you would otherwise wire up yourself are already in the box.</p>
+				</div>
+				<ul class="features">
+					{features.map((f) => (
+						<li>
+							<h3>{f.title}</h3>
+							<p>{f.body}</p>
+						</li>
+					))}
+				</ul>
+			</section>
+
+			<section class="section wrap" aria-labelledby="arch-title">
+				<div class="section-head">
+					<h2 id="arch-title">Three threads, one rule: never block the UI</h2>
+					<p>
+						The UI thread owns your widgets and state. It hands each finished frame to the render
+						thread and heavy work to a worker pool, then gets back to handling input.
+					</p>
+				</div>
+				<div class="lanes" role="img" aria-label="Diagram: the UI thread handles input, signals, build, layout and records a Frame. Frames go to the render thread through a latest-wins mailbox, which rasterizes and presents. Heavy work goes to a worker pool and returns results to signals.">
+					<div class="lane">
+						<span class="lane-name">Worker pool</span>
+						<div class="steps"><span>worker::run(...)</span><span>decode, parse</span><span class="ret">result → Signal</span></div>
+					</div>
+					<div class="lane main">
+						<span class="lane-name">UI thread</span>
+						<div class="steps"><span>input</span><span>signals</span><span>build</span><span>layout</span><span>record Scene</span><span class="ret">Frame</span></div>
+					</div>
+					<div class="lane">
+						<span class="lane-name">Render thread</span>
+						<div class="steps"><span class="ret">latest Frame</span><span>raster (CPU or GPU)</span><span>present</span></div>
+					</div>
+				</div>
+				<a class="more" href="/docs/architecture/overview/">How the pipeline works →</a>
+			</section>
+
+			<section class="section wrap" aria-labelledby="platforms-title">
+				<div class="section-head">
+					<h2 id="platforms-title">One codebase, six platforms</h2>
+					<p>
+						The same widget tree runs everywhere. Desktop is tested end to end; web, iOS and Android
+						builds are checked in CI.
+					</p>
+				</div>
+				<ul class="platforms">
+					{platforms.map((p) => (
+						<li>
+							<h3>{p.name}</h3>
+							<code>{p.how}</code>
+							<p>{p.note}</p>
+						</li>
+					))}
+				</ul>
+			</section>
+
+			<section class="cta wrap">
+				<h2>Start building</h2>
+				<p>Add the dependency, write a widget, call <code>run_app</code>.</p>
+				<div class="actions">
+					<a class="btn primary" href="/docs/getting-started/installation/">Install Lobo</a>
+					<a class="btn" href="/docs/widgets/catalog/">Browse widgets</a>
+				</div>
+			</section>
+		</main>
+
+		<footer class="footer">
+			<div class="wrap footer-inner">
+				<span>Lobo is MIT licensed.</span>
+				<nav aria-label="Footer">
+					<a href="/docs/getting-started/introduction/">Docs</a>
+					<a href="/docs/project/status/">Status</a>
+					<a href="/docs/project/contributing/">Contributing</a>
+					<a href={repo}>GitHub</a>
+				</nav>
+			</div>
+		</footer>
+
+		<script>
+			const root = document.documentElement;
+			document.querySelector('.theme-toggle')?.addEventListener('click', () => {
+				const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+				root.dataset.theme = next;
+				localStorage.setItem('starlight-theme', next);
+			});
+			for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+				btn.addEventListener('click', async () => {
+					await navigator.clipboard.writeText(btn.dataset.copy ?? '');
+					btn.textContent = 'Copied';
+					setTimeout(() => (btn.textContent = 'Copy'), 1500);
+				});
+			}
+		</script>
+	</body>
+</html>
+
+<style is:global>
+	:root {
+		--bg: #09090b;
+		--fg: #fafafa;
+		--muted: #a1a1aa;
+		--border: #27272a;
+		--card: #111113;
+		--chip: #18181b;
+		--accent: #f97316;
+		--primary-bg: #fafafa;
+		--primary-fg: #18181b;
+		--font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+			sans-serif;
+		--mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+	}
+	:root[data-theme='light'] {
+		--bg: #ffffff;
+		--fg: #09090b;
+		--muted: #52525b;
+		--border: #e4e4e7;
+		--card: #fafafa;
+		--chip: #f4f4f5;
+		--accent: #c2410c;
+		--primary-bg: #18181b;
+		--primary-fg: #fafafa;
+	}
+	:root[data-theme='light'] .on-dark,
+	:root[data-theme='dark'] .on-light {
+		display: none !important;
+	}
+	:root[data-theme='dark'] .astro-code,
+	:root[data-theme='dark'] .astro-code span {
+		color: var(--shiki-dark) !important;
+		background-color: transparent !important;
+	}
+	:root[data-theme='light'] .astro-code,
+	:root[data-theme='light'] .astro-code span {
+		color: var(--shiki-light) !important;
+		background-color: transparent !important;
+	}
+	* {
+		box-sizing: border-box;
+	}
+	html {
+		color-scheme: dark;
+	}
+	:root[data-theme='light'] {
+		color-scheme: light;
+	}
+	body {
+		margin: 0;
+		background: var(--bg);
+		color: var(--fg);
+		font-family: var(--font);
+		line-height: 1.6;
+		-webkit-font-smoothing: antialiased;
+	}
+	a {
+		color: inherit;
+	}
+	code {
+		font-family: var(--mono);
+		font-size: 0.875em;
+	}
+	:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+		border-radius: 4px;
+	}
+</style>
+
+<style>
+	.wrap {
+		max-width: 1120px;
+		margin: 0 auto;
+		padding: 0 24px;
+	}
+	.skip {
+		position: absolute;
+		left: -9999px;
+	}
+	.skip:focus {
+		left: 16px;
+		top: 16px;
+		z-index: 10;
+		background: var(--bg);
+		padding: 8px 12px;
+	}
+
+	/* Header */
+	.nav {
+		position: sticky;
+		top: 0;
+		z-index: 5;
+		border-bottom: 1px solid var(--border);
+		background: color-mix(in srgb, var(--bg) 85%, transparent);
+		backdrop-filter: blur(10px);
+	}
+	.nav-inner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		height: 60px;
+	}
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		font-weight: 650;
+		font-size: 1.1rem;
+		text-decoration: none;
+	}
+	.nav nav {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.nav nav a,
+	.icon-link {
+		color: var(--muted);
+		text-decoration: none;
+		font-size: 0.925rem;
+		padding: 6px 10px;
+		border-radius: 6px;
+		background: none;
+		border: 0;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+	}
+	.nav nav a:hover,
+	.icon-link:hover {
+		color: var(--fg);
+		background: var(--chip);
+	}
+
+	/* Hero */
+	.hero {
+		display: grid;
+		grid-template-columns: 1.1fr 0.9fr;
+		gap: 56px;
+		align-items: center;
+		padding-top: 72px;
+		padding-bottom: 48px;
+	}
+	.pill {
+		display: inline-block;
+		margin: 0 0 20px;
+		padding: 4px 12px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 0.8rem;
+		color: var(--muted);
+	}
+	h1 {
+		font-size: clamp(2.3rem, 5vw, 3.6rem);
+		line-height: 1.08;
+		letter-spacing: -0.035em;
+		margin: 0 0 20px;
+		font-weight: 700;
+	}
+	.lede {
+		font-size: 1.125rem;
+		color: var(--muted);
+		margin: 0 0 28px;
+		max-width: 34rem;
+	}
+	.actions {
+		display: flex;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+	.btn {
+		display: inline-flex;
+		align-items: center;
+		height: 42px;
+		padding: 0 20px;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		text-decoration: none;
+		font-weight: 550;
+		font-size: 0.95rem;
+	}
+	.btn:hover {
+		background: var(--chip);
+	}
+	.btn.primary {
+		background: var(--primary-bg);
+		color: var(--primary-fg);
+		border-color: var(--primary-bg);
+	}
+	.btn.primary:hover {
+		opacity: 0.9;
+	}
+	.install {
+		margin-top: 28px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		max-width: 34rem;
+		border: 1px solid var(--border);
+		background: var(--card);
+		border-radius: 10px;
+		padding: 12px 12px 12px 16px;
+	}
+	.install pre {
+		margin: 0;
+		overflow-x: auto;
+		font-size: 0.85rem;
+	}
+	.copy {
+		flex: none;
+		font: inherit;
+		font-size: 0.8rem;
+		color: var(--fg);
+		background: var(--chip);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 4px 10px;
+		cursor: pointer;
+	}
+
+	/* Screenshot frames */
+	.window {
+		margin: 0;
+		border: 1px solid var(--border);
+		border-radius: 14px;
+		overflow: hidden;
+		background: var(--card);
+		box-shadow: 0 30px 80px -30px rgb(0 0 0 / 0.45);
+	}
+	.window :global(img) {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.window-bar {
+		display: flex;
+		gap: 6px;
+		padding: 10px 12px;
+		border-bottom: 1px solid var(--border);
+	}
+	.window-bar span {
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		background: var(--border);
+	}
+	.window figcaption {
+		font-size: 0.8rem;
+		color: var(--muted);
+		padding: 10px 14px;
+		border-top: 1px solid var(--border);
+	}
+
+	/* Sections */
+	.section {
+		padding-top: 80px;
+		padding-bottom: 8px;
+	}
+	.section-head {
+		max-width: 44rem;
+		margin-bottom: 32px;
+	}
+	h2 {
+		font-size: clamp(1.6rem, 3vw, 2.1rem);
+		letter-spacing: -0.025em;
+		line-height: 1.2;
+		margin: 0 0 12px;
+	}
+	.section-head p {
+		color: var(--muted);
+		margin: 0;
+		font-size: 1.05rem;
+	}
+	.more {
+		display: inline-block;
+		margin-top: 20px;
+		color: var(--accent);
+		text-decoration: none;
+		font-weight: 550;
+	}
+	.more:hover {
+		text-decoration: underline;
+	}
+
+	/* Code */
+	.code-grid {
+		display: grid;
+		grid-template-columns: 1.25fr 0.75fr;
+		gap: 32px;
+		align-items: start;
+	}
+	.code-card {
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		background: var(--card);
+		overflow: hidden;
+	}
+	.code-label {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		color: var(--muted);
+		padding: 10px 16px;
+		border-bottom: 1px solid var(--border);
+	}
+	.code-card :global(pre) {
+		margin: 0;
+		padding: 16px;
+		font-size: 0.82rem;
+		line-height: 1.6;
+		overflow-x: auto;
+	}
+	.window.small {
+		max-width: 360px;
+	}
+	.points {
+		list-style: none;
+		padding: 0;
+		margin: 24px 0 0;
+		display: grid;
+		gap: 14px;
+		color: var(--muted);
+		font-size: 0.95rem;
+	}
+	.points strong {
+		color: var(--fg);
+	}
+
+	/* Feature grid */
+	.features,
+	.platforms {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 1px;
+		background: var(--border);
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		overflow: hidden;
+	}
+	.features li,
+	.platforms li {
+		background: var(--bg);
+		padding: 24px;
+	}
+	h3 {
+		font-size: 1rem;
+		margin: 0 0 8px;
+		letter-spacing: -0.01em;
+	}
+	.features p,
+	.platforms p {
+		margin: 0;
+		color: var(--muted);
+		font-size: 0.92rem;
+	}
+	.platforms {
+		grid-template-columns: repeat(6, 1fr);
+	}
+	.platforms code {
+		display: inline-block;
+		color: var(--accent);
+		margin-bottom: 6px;
+	}
+
+	/* Thread lanes */
+	.lanes {
+		display: grid;
+		gap: 12px;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		padding: 20px;
+		background: var(--card);
+	}
+	.lane {
+		display: grid;
+		grid-template-columns: 150px 1fr;
+		align-items: center;
+		gap: 16px;
+	}
+	.lane-name {
+		font-weight: 600;
+		font-size: 0.9rem;
+	}
+	.lane.main .lane-name {
+		color: var(--accent);
+	}
+	.steps {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.steps span {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		padding: 6px 10px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--bg);
+	}
+	.steps span:not(:last-child)::after {
+		content: '→';
+		margin-left: 10px;
+		color: var(--muted);
+	}
+	.steps .ret {
+		border-color: var(--accent);
+	}
+
+	/* CTA + footer */
+	.cta {
+		text-align: center;
+		padding-top: 96px;
+		padding-bottom: 96px;
+	}
+	.cta p {
+		color: var(--muted);
+		margin: 0 0 24px;
+	}
+	.cta .actions {
+		justify-content: center;
+	}
+	.footer {
+		border-top: 1px solid var(--border);
+		color: var(--muted);
+		font-size: 0.875rem;
+	}
+	.footer-inner {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 16px;
+		flex-wrap: wrap;
+		padding-top: 24px;
+		padding-bottom: 24px;
+	}
+	.footer nav {
+		display: flex;
+		gap: 20px;
+	}
+	.footer a {
+		text-decoration: none;
+	}
+	.footer a:hover {
+		color: var(--fg);
+	}
+
+	@media (max-width: 960px) {
+		.hero,
+		.code-grid {
+			grid-template-columns: 1fr;
+		}
+		.hero {
+			padding-top: 48px;
+		}
+		.window {
+			max-width: 480px;
+		}
+		.features {
+			grid-template-columns: repeat(2, 1fr);
+		}
+		.platforms {
+			grid-template-columns: repeat(3, 1fr);
+		}
+	}
+	@media (max-width: 600px) {
+		.nav nav a:not(.icon-link) {
+			display: none;
+		}
+		.nav nav a[href^='/docs/getting-started'] {
+			display: inline-flex;
+		}
+		.features,
+		.platforms {
+			grid-template-columns: 1fr;
+		}
+		.lane {
+			grid-template-columns: 1fr;
+			gap: 8px;
+		}
+	}
+</style>

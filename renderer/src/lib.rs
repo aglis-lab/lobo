@@ -4,19 +4,25 @@
 //! [`DisplayList`]s and [`Scene`] diffs them to submit one clipped batch per frame.
 
 mod cmd;
+mod frame_codec;
 mod geometry;
 mod paint;
 mod recorder;
 mod scene;
+#[cfg(feature = "text")]
+mod text_shaper;
 
 pub use cmd::{DisplayList, DrawCmd, Item, LayerId};
 pub use geometry::{HD_720, Offset, Rect, Size};
 pub use paint::{
-  Border, BoxPaint, Color, ICON_FONT, ICON_FONT_FAMILY, IconData, TextPaint, ToggleColors,
-  TrackColors,
+  Border, BoxPaint, Color, DEFAULT_TEXT_FONT, DEFAULT_TEXT_FONT_FAMILY, ICON_FONT,
+  ICON_FONT_FAMILY, IconData, ImageData, ImageFit, TextPaint, ToggleColors, TrackColors,
+  compute_image_layout,
 };
 pub use recorder::Recorder;
-pub use scene::{Scene, SceneTimings};
+pub use scene::{Frame, Scene, SceneTimings};
+#[cfg(feature = "text")]
+pub use text_shaper::{DEFAULT_FONT_FAMILIES, MeasureRenderer, ParleyTextShaper};
 
 /// The one interface through which all text and widgets are drawn.
 ///
@@ -57,10 +63,23 @@ pub trait Renderer {
   /// Draws `text` on one line with its top-left at `origin`.
   fn draw_text(&mut self, origin: Offset, text: &str, paint: &TextPaint);
 
+  /// Draws decoded RGBA8 `image` into `rect` using `fit`.
+  fn draw_image(&mut self, _image: &ImageData, _rect: Rect, _fit: ImageFit) {}
+
   /// Restricts drawing to `rect` (intersected with the current clip) until `pop_clip`.
   fn push_clip(&mut self, rect: Rect);
 
+  /// Restricts drawing to a rounded rectangle until `pop_clip`.
+  fn push_clip_rrect(&mut self, rect: Rect, _radius: f32) {
+    self.push_clip(rect);
+  }
+
   fn pop_clip(&mut self);
+
+  /// Multiplies the opacity of subsequent draw calls by `opacity` (`0.0..=1.0`) until `pop_opacity`.
+  fn push_opacity(&mut self, _opacity: f32) {}
+
+  fn pop_opacity(&mut self) {}
 
   /// `rect` aligned to this backend's device grid: what the backend will actually cover.
   /// Pixel backends return it unchanged.

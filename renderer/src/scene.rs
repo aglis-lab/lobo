@@ -1,7 +1,28 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::{DisplayList, DrawCmd, Item, LayerId, Offset, Rect, Renderer, Size};
+
+/// Owned, `Send` frame batch produced by [`Scene::build_frame`] on the UI thread
+/// and consumed by a render thread (or backend `draw_batch`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+  /// Logical canvas size at the time this frame was recorded.
+  pub size: Size,
+  /// HiDPI scale factor (logical-to-physical ratio).
+  pub scale: f32,
+  /// Damaged logical-pixel region to redraw.
+  pub damage: Rect,
+  /// Flattened, clipped draw commands covering `damage`.
+  pub cmds: Vec<DrawCmd>,
+  /// Monotonic sequence number assigned by [`Scene`].
+  pub seq: u64,
+}
+
+const _: fn() = || {
+  fn assert_send<T: Send>() {}
+  assert_send::<Frame>();
+};
 
 /// Per-stage timing breakdown of [`Scene::present_timed`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -29,6 +50,7 @@ pub struct Scene {
   extra_damage: Rect,
   last_linked: HashSet<LayerId>,
   last_size: Option<Size>,
+  next_seq: u64,
 }
 
 impl Default for Scene {
@@ -46,6 +68,7 @@ impl Scene {
       extra_damage: Rect::ZERO,
       last_linked: HashSet::new(),
       last_size: None,
+      next_seq: 1,
     }
   }
 
@@ -79,16 +102,15 @@ impl Scene {
     }
   }
 
-  /// Diffs pending layers, computes damage, and sends one clipped batch to `backend` if needed.
-  /// Returns the damaged canvas rect, or `None` when nothing changed.
-  pub fn present(&mut self, backend: &mut dyn Renderer) -> Option<Rect> {
-    self.present_timed(backend).damage
+  /// Diffs pending layers, computes damage, and builds an owned [`Frame`] for a render thread.
+  /// Returns `None` when nothing changed.
+  pub fn build_frame(&mut self, canvas_size: Size, scale: f32) -> Option<Frame> {
+    self.build_frame_timed(canvas_size, scale).0
   }
 
-  /// Like [`Scene::present`], returning per-stage timing metrics alongside the damaged rect.
-  pub fn present_timed(&mut self, backend: &mut dyn Renderer) -> SceneTimings {
+  /// Like [`Scene::build_frame`], also returning the diff+flatten duration in milliseconds.
+  pub fn build_frame_timed(&mut self, canvas_size: Size, scale: f32) -> (Option<Frame>, f32) {
     let t_start = Instant::now();
-    let canvas_size = backend.size();
     let canvas_rect = Rect::from_origin(Offset::ZERO, canvas_size);
     let full_redraw = self.last_size != Some(canvas_size);
     self.last_size = Some(canvas_size);
@@ -138,12 +160,7 @@ impl Scene {
 
     let damage = damage.intersect(&canvas_rect).round_out().intersect(&canvas_rect);
     if damage.is_empty() {
-      return SceneTimings {
-        diff_and_flatten_ms: t_start.elapsed().as_secs_f32() * 1000.0,
-        raster_ms: 0.0,
-        cmd_count: 0,
-        damage: None,
-      };
+      return (None, t_start.elapsed().as_secs_f32() * 1000.0);
     }
 
     let mut cmds = Vec::new();
@@ -172,13 +189,31 @@ impl Scene {
       cmds.clear();
     }
 
+    let seq = self.next_seq;
+    self.next_seq += 1;
     let diff_and_flatten_ms = t_start.elapsed().as_secs_f32() * 1000.0;
-    let cmd_count = cmds.len();
+    let frame = Frame { size: canvas_size, scale, damage, cmds, seq };
+    (Some(frame), diff_and_flatten_ms)
+  }
+
+  /// Diffs pending layers, computes damage, and sends one clipped batch to `backend` if needed.
+  /// Returns the damaged canvas rect, or `None` when nothing changed.
+  pub fn present(&mut self, backend: &mut dyn Renderer) -> Option<Rect> {
+    self.present_timed(backend).damage
+  }
+
+  /// Like [`Scene::present`], returning per-stage timing metrics alongside the damaged rect.
+  pub fn present_timed(&mut self, backend: &mut dyn Renderer) -> SceneTimings {
+    let (frame, diff_and_flatten_ms) = self.build_frame_timed(backend.size(), 1.0);
+    let Some(frame) = frame else {
+      return SceneTimings { diff_and_flatten_ms, raster_ms: 0.0, cmd_count: 0, damage: None };
+    };
+    let cmd_count = frame.cmds.len();
     let t_raster = Instant::now();
-    backend.draw_batch(damage, &cmds);
+    backend.draw_batch(frame.damage, &frame.cmds);
     let raster_ms = t_raster.elapsed().as_secs_f32() * 1000.0;
 
-    SceneTimings { diff_and_flatten_ms, raster_ms, cmd_count, damage: Some(damage) }
+    SceneTimings { diff_and_flatten_ms, raster_ms, cmd_count, damage: Some(frame.damage) }
   }
 
   fn collect_linked(&self, id: LayerId, out: &mut HashSet<LayerId>) {
@@ -240,14 +275,31 @@ impl Scene {
           clips.push(active.intersect(rect));
           cmds.push(DrawCmd::PushClip(*rect));
         }
+        Item::Cmd(DrawCmd::PushClipRRect { rect, radius }, _) => {
+          let active = clips.last().copied().unwrap_or(damage);
+          clips.push(active.intersect(rect));
+          cmds.push(DrawCmd::PushClipRRect { rect: *rect, radius: *radius });
+        }
         Item::Cmd(DrawCmd::PopClip, _) => {
           if clips.len() > 1 {
             clips.pop();
           }
-          if cmds.len() > body_start && matches!(cmds.last(), Some(DrawCmd::PushClip(_))) {
+          if cmds.len() > body_start
+            && matches!(cmds.last(), Some(DrawCmd::PushClip(_) | DrawCmd::PushClipRRect { .. }))
+          {
             cmds.pop();
           } else {
             cmds.push(DrawCmd::PopClip);
+          }
+        }
+        Item::Cmd(DrawCmd::PushOpacity(opacity), _) => {
+          cmds.push(DrawCmd::PushOpacity(*opacity));
+        }
+        Item::Cmd(DrawCmd::PopOpacity, _) => {
+          if cmds.len() > body_start && matches!(cmds.last(), Some(DrawCmd::PushOpacity(_))) {
+            cmds.pop();
+          } else {
+            cmds.push(DrawCmd::PopOpacity);
           }
         }
         Item::Cmd(cmd, bounds) => {
@@ -265,7 +317,14 @@ fn list_bounds(list: &[Item]) -> Rect {
   let mut bounds = Rect::ZERO;
   for item in list {
     if let Item::Cmd(cmd, rect) = item
-      && !matches!(cmd, DrawCmd::PushClip(_) | DrawCmd::PopClip)
+      && !matches!(
+        cmd,
+        DrawCmd::PushClip(_)
+          | DrawCmd::PushClipRRect { .. }
+          | DrawCmd::PopClip
+          | DrawCmd::PushOpacity(_)
+          | DrawCmd::PopOpacity
+      )
     {
       bounds = bounds.union(rect);
     }

@@ -5,7 +5,7 @@
 //! idles at 0% CPU once all animations settle.
 
 use std::cell::Cell;
-use std::time::Instant;
+use web_time::Instant;
 
 thread_local! {
   static FRAME_REQUESTED: Cell<bool> = const { Cell::new(false) };

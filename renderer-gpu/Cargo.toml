@@ -1,17 +1,25 @@
 [package]
-name = "renderer-gpu"
+name = "lobo-renderer-gpu"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "GPU vector, image, and text renderer backend for Lobo built on wgpu and parley."
+repository = "https://github.com/aglis-lab/lobo"
+keywords = ["gui", "ui", "renderer", "wgpu", "lobo"]
+categories = ["gui", "graphics", "rendering"]
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 parley = "0.13"
-pollster = "1"
-renderer = { path = "../renderer" }
+lobo-renderer = { version = "0.1.0", path = "../renderer", features = ["text"] }
 swash = "0.2"
 wgpu = "30"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", features = ["webgpu", "webgl"] }
+
 [dev-dependencies]
-lobo = { path = "..", features = ["gpu"] }
 png = "0.18"

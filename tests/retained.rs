@@ -333,3 +333,96 @@ fn tab_order_and_focus_rings_survive_caching() {
   assert_eq!(*pressed.borrow(), ["second"]);
   focus::set(None);
 }
+
+#[test]
+fn relayout_boundary_skips_unrelated_sibling_layout() {
+  let label = Signal::new(String::from("v1"));
+  let sibling_layouts = Rc::new(Cell::new(0));
+  let sibling_builds = Rc::new(Cell::new(0));
+  let sibling_paints = Rc::new(Cell::new(0));
+
+  #[derive(Widget)]
+  struct DirtyLabel {
+    label: Signal<String>,
+  }
+  impl Element for DirtyLabel {
+    fn build(&self, _: &Context) -> Option<Widget> {
+      Some(ui!(Text { text: self.label.get() }))
+    }
+  }
+
+  let app = ui!(Row {
+    children: [
+      SizedBox { width: 200.0, height: 80.0, child: DirtyLabel { label: label.clone() } },
+      CounterProbe {
+        builds: sibling_builds.clone(),
+        layouts: sibling_layouts.clone(),
+        paints: sibling_paints.clone(),
+      },
+    ],
+  });
+
+  let node = Node::mount(app, Context::default());
+  let mut spy = Spy::new(600.0, 200.0);
+  let mut scene = Scene::new();
+  node.present(&mut scene, &mut spy);
+  assert_eq!(sibling_layouts.get(), 1);
+
+  // Updating inside the tightly-constrained `SizedBox` relayout boundary must NOT re-layout the sibling.
+  label.set(String::from("v2"));
+  assert!(node.update());
+  let dmg = node.present(&mut scene, &mut spy);
+  assert!(dmg.is_some());
+  assert_eq!(sibling_layouts.get(), 1, "sibling outside relayout boundary must not re-layout");
+}
+
+#[test]
+fn virtualized_listview_builder_only_builds_visible_window_for_100k_items() {
+  let built_indices = Rc::new(RefCell::new(Vec::<usize>::new()));
+  let built_cb = built_indices.clone();
+  let scroll = Signal::new(0.0f32);
+
+  #[derive(Widget)]
+  struct Host {
+    scroll: Signal<f32>,
+    built: Rc<RefCell<Vec<usize>>>,
+  }
+  impl Element for Host {
+    fn build(&self, _: &Context) -> Option<Widget> {
+      let built = self.built.clone();
+      Some(ui!(ListViewBuilder {
+        item_count: 100_000usize,
+        item_extent: 40.0,
+        overscan: 2usize,
+        scroll_offset: self.scroll.get(),
+        item_builder: move |idx: usize| {
+          built.borrow_mut().push(idx);
+          ui!(Text { text: format!("Item {idx}") })
+        },
+      }))
+    }
+  }
+
+  let node = Node::mount(ui!(Host { scroll: scroll.clone(), built: built_cb }), Context::default());
+  let mut spy = Spy::new(400.0, 200.0);
+  let mut scene = Scene::new();
+  node.present(&mut scene, &mut spy);
+  node.update();
+  node.present(&mut scene, &mut spy);
+
+  let initial_count = built_indices.borrow().len();
+  assert!(
+    initial_count > 0 && initial_count < 40,
+    "expected O(visible) builds, got {initial_count}"
+  );
+
+  // Jump far down the 100k-item list (y = 200_000 px -> item 5,000).
+  built_indices.borrow_mut().clear();
+  scroll.set(200_000.0);
+  assert!(node.update());
+  node.present(&mut scene, &mut spy);
+
+  let after = built_indices.borrow();
+  assert!(after.len() < 30, "expected small visible slice after jump, got {}", after.len());
+  assert!(after.contains(&5000), "expected row 5000 to be materialized: {after:?}");
+}

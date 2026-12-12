@@ -69,6 +69,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -86,10 +87,6 @@ checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "anim"
-version = "0.1.0"
 
 [[package]]
 name = "anstream"
@@ -1302,26 +1299,56 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 name = "lobo"
 version = "0.1.0"
 dependencies = [
- "anim",
+ "android-activity",
  "anyhow",
- "anymap3",
  "dotenvy",
  "env_logger",
- "lobo-macros",
+ "js-sys",
+ "lobo-core",
+ "lobo-renderer",
+ "lobo-renderer-cpu",
+ "lobo-renderer-gpu",
  "log",
  "objc2 0.6.5",
  "objc2-quartz-core 0.3.2",
+ "png",
  "rand",
  "raw-window-handle",
- "renderer",
- "renderer-cpu",
- "renderer-gpu",
  "serde",
  "serde_json",
  "softbuffer",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "winit",
+]
+
+[[package]]
+name = "lobo-anim"
+version = "0.1.0"
+dependencies = [
+ "web-time",
+]
+
+[[package]]
+name = "lobo-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "anymap3",
+ "lobo-anim",
+ "lobo-macros",
+ "lobo-renderer",
+ "log",
+ "png",
+ "serde",
+ "serde_json",
  "taffy",
  "tokio",
- "winit",
+ "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -1331,6 +1358,37 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "lobo-renderer"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "parley",
+ "web-time",
+]
+
+[[package]]
+name = "lobo-renderer-cpu"
+version = "0.1.0"
+dependencies = [
+ "lobo-renderer",
+ "parley",
+ "vello_cpu",
+]
+
+[[package]]
+name = "lobo-renderer-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "lobo-renderer",
+ "parley",
+ "png",
+ "pollster",
+ "swash",
+ "wgpu",
 ]
 
 [[package]]
@@ -1381,17 +1439,6 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "mio"
-version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
-dependencies = [
- "libc",
- "wasi",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2261,37 +2308,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
-name = "renderer"
-version = "0.1.0"
-dependencies = [
- "kurbo",
-]
-
-[[package]]
-name = "renderer-cpu"
-version = "0.1.0"
-dependencies = [
- "lobo",
- "parley",
- "renderer",
- "vello_cpu",
-]
-
-[[package]]
-name = "renderer-gpu"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "lobo",
- "parley",
- "png",
- "pollster",
- "renderer",
- "swash",
- "wgpu",
-]
-
-[[package]]
 name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2443,16 +2459,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "signal-hook-registry"
-version = "1.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
-dependencies = [
- "errno",
- "libc",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2550,16 +2556,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "socket2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2790,15 +2786,8 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
- "bytes",
- "libc",
- "mio",
- "parking_lot",
  "pin-project-lite",
- "signal-hook-registry",
- "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2954,12 +2943,6 @@ dependencies = [
  "same-file",
  "winapi-util",
 ]
-
-[[package]]
-name = "wasi"
-version = "0.11.1+wasi-snapshot-preview1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasm-bindgen"
@@ -3203,6 +3186,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -3223,6 +3207,15 @@ name = "wgpu-core-deps-emscripten"
 version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55ccf093bd215ae9dc4f96df293e675513ac1f2569f8293a2911cc34ca3505d1"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b20f43aeb9962d05e61e3ccb717e2e27ba1b04e979d4ca7e361384f8ee03db56"
 dependencies = [
  "wgpu-hal",
 ]

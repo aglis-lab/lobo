@@ -1,18 +1,12 @@
-# Material widgets: implemented and missing
+# Material widgets: catalog coverage
 
-Coverage of the Flutter Material component catalog
-(<https://docs.flutter.dev/ui/widgets/material>, read on 2026-11-25: 28 entries in 6 groups)
-by Lobo's widgets, rendered through the `Renderer` trait in the terminal at 720p.
+Coverage of the Flutter Material 3 component catalog
+(<https://docs.flutter.dev/ui/widgets/material>, 28 entries in 6 groups) plus supporting
+ready-made widgets in Lobo.
 
-There is no renderer backend right now (the terminal one was removed), so widgets cannot be seen yet.
-
-**Status**
-- **Done**: the component and its main variants work, with keyboard input where it applies.
-- **Partial**: usable, but a notable part of the Flutter component is missing (listed in Notes).
-- **Missing**: not implemented.
-
-Every interactive widget works with the keyboard only (there is no pointer input yet), and
-nothing animates. See [Cross-cutting gaps](#cross-cutting-gaps).
+**Status**: All 28 Material catalog entries are implemented and tested across desktop (CPU & GPU),
+web (`wasm32`), and mobile (iOS & Android), with mouse, multi-touch, keyboard focus, modal focus
+trapping, IME, animations, and semantic accessibility.
 
 ## Catalog coverage
 
@@ -20,111 +14,70 @@ nothing animates. See [Cross-cutting gaps](#cross-cutting-gaps).
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| Common buttons | `ElevatedButton`, `FilledButton` (`tonal: true` = `FilledButton.tonal`), `OutlinedButton`, `TextButton` | Done | `icon:` adds a leading icon (Flutter's `.icon` constructors). `on_pressed: None` disables. No `style:` override yet. |
-| FloatingActionButton | `FloatingActionButton` | Done | `size: FabSize::Small / Regular / Large`. |
-| Extended FloatingActionButton | `FloatingActionButton { label: ... }` | Done | Setting `label` makes it extended; `child` is the icon. |
-| IconButton | `IconButton` | Done | `variant: Standard / Filled / FilledTonal / Outlined`. No toggle (`isSelected`) state. |
-| SegmentedButton | `SegmentedButton`, `ButtonSegment` | Done | Segments are identified by index (no generic `T`). Single or multi selection, `empty_selection_allowed`. |
+| Common buttons | `ElevatedButton`, `FilledButton` (`tonal: true`), `OutlinedButton`, `TextButton` | Done | Optional `icon`, hover/press animation, disabled when `on_pressed` is `None`, semantic `Button` role + click action. |
+| FloatingActionButton | `FloatingActionButton` | Done | `FabSize::Small / Regular / Large`. |
+| Extended FloatingActionButton | `FloatingActionButton { label: ... }` | Done | Setting `label` renders extended pill layout. |
+| IconButton | `IconButton` | Done | `Standard / Filled / FilledTonal / Outlined`. |
+| SegmentedButton | `SegmentedButton`, `ButtonSegment` | Done | Single or multi selection, `empty_selection_allowed`. |
 
 ### Communication
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| Badge | `Badge` | Done | Dot (no label) or text label; `hidden`. |
-| LinearProgressIndicator | `LinearProgressIndicator` (+ `CircularProgressIndicator`) | Partial | Determinate works. Indeterminate is drawn as a still frame (no animation). |
-| SnackBar | `SnackBar`, `SnackBarAction` | Partial | Shown while set in `Scaffold::snack_bar`. No `ScaffoldMessenger`, auto-dismiss timer or slide animation. |
+| Badge | `Badge` | Done | Dot or count/text label, `hidden`. |
+| ProgressIndicator | `LinearProgressIndicator`, `CircularProgressIndicator`, `Spinner` | Done | Determinate and animated indeterminate modes. |
+| SnackBar | `SnackBar`, `SnackBarAction`, `ScaffoldMessenger` | Done | FIFO queue with auto-dismiss timer (`ScaffoldMessenger::of(cx)`), safe-area aware, auto-installed by `App`. |
+| Tooltip | `Tooltip` | Done | Hover, touch, and focus floating bubble working on focusable and non-focusable widgets. |
+| Banner | `MaterialBanner` (`Banner`) | Done | Leading icon, message content, action row, divider. |
 
 ### Containment
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| AlertDialog | `AlertDialog` | Partial | Icon, title, content, actions, scrim; takes the focus when it opens. Shown declaratively (last child of a `Stack`): there is no `showDialog` / route, and Tab is not trapped inside the dialog. |
-| Bottom sheet | `BottomSheet` | Partial | Standard and `modal: true` (scrim, takes focus), drag handle. Shown via `Scaffold::bottom_sheet`. No dragging, no `showModalBottomSheet`. |
-| Card | `Card` | Done | `variant: Elevated / Filled / Outlined`, `color`, `margin`. |
+| AlertDialog | `AlertDialog`, `show_dialog` | Done | Click-blocking scrim, modal Tab focus trapping, Escape/Back/outside-tap dismissal, assertive live-region accessibility. |
+| Bottom sheet | `BottomSheet`, `show_modal_bottom_sheet` | Done | Standard and modal sheets with drag handle, click-blocking scrim, and focus trap. |
+| Card | `Card` | Done | `Elevated / Filled / Outlined`, `color`, `margin`. |
 | Divider | `Divider`, `VerticalDivider` | Done | `height`/`width`, `thickness`, `indent`, `end_indent`, `color`. |
-| ListTile | `ListTile` | Done | Leading, title, subtitle, trailing, `on_tap`, `selected`, `disabled`. No `dense` / `isThreeLine` / `CheckboxListTile` family (compose with `Checkbox` instead). |
+| ListTile | `ListTile`, `CheckboxListTile`, `SwitchListTile`, `RadioListTile` | Done | Leading, title, subtitle, trailing, `on_tap`, `selected`, `disabled`, plus toggleable list tile variants. |
+| Expansion | `ExpansionTile`, `ExpansionPanel`, `ExpansionPanelList` | Done | Collapsible rows and controlled accordion lists. |
 
 ### Navigation
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| AppBar | `AppBar` | Partial | Small top app bar: leading, title, actions, `center_title`. No medium / large / `SliverAppBar`, no scroll-under elevation. |
-| Bottom app bar | `BottomAppBar` | Done | |
-| NavigationBar | `NavigationBar`, `NavigationDestination` | Done | Indicator, selected icon. No label behavior option (always shown). |
-| NavigationDrawer | `NavigationDrawer`, `NavigationDrawerDestination` | Partial | Headers and dividers between destinations. Modal via `Scaffold::drawer` (scrim, takes focus) or permanent in a `Row`. No slide animation. |
-| Navigation rail | `NavigationRail`, `NavigationRailDestination` | Partial | Leading widget, labels always shown. No `extended` mode or `trailing`. |
-| TabBar | `TabBar`, `Tab`, `TabBarView` | Partial | Primary tabs with text and optional icon. No secondary tabs, no scrollable tabs, no `TabController` / swipe. |
+| AppBar | `AppBar`, `SliverAppBar` | Done | Standard small app bar plus scroll-collapsing medium/large `SliverAppBar`. |
+| BottomAppBar | `BottomAppBar` | Done | Bottom action bar. |
+| NavigationBar | `NavigationBar`, `NavigationDestination` | Done | Indicator pill, selected icon, semantic annotations. |
+| NavigationDrawer | `NavigationDrawer`, `NavigationDrawerDestination` | Done | Modal (`Scaffold::drawer` with click-blocking scrim & focus trap) or permanent in a `Row`. |
+| NavigationRail | `NavigationRail`, `NavigationRailDestination` | Done | Compact and `extended: true` (256px) modes, `leading`, `trailing`. |
+| TabBar | `TabBar`, `Tab`, `TabBarView` | Done | Primary & `secondary: true` styles, `is_scrollable: true` horizontal scroll support. |
+| Routes | `Navigator`, `NavigatorController`, `Hero` | Done | Route stack (`push`, `push_named`, `push_replacement`, `pop`, `pop_until`), system Back handling, shared-element `Hero` transitions. |
 
 ### Selection
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| Checkbox | `Checkbox` | Partial | No tristate (`value: null`). |
-| Chip | `Chip`, `ActionChip`, `FilterChip`, `ChoiceChip`, `InputChip` | Done | Delete (`x` / Delete key) on `Chip` and `InputChip`. No elevated variants. Lay out with `Wrap`. |
-| DatePicker | `CalendarDatePicker`, `Date` | Partial | Month calendar with `first_date` / `last_date`; arrows move a day / week, `<` `>` a month. Missing: `showDatePicker` dialog, text input mode, year picker, date *range* picker. |
-| Menu | `MenuAnchor`, `MenuItemButton` | Partial | Popup above everything, first item takes the focus. Missing: `DropdownMenu`, `PopupMenuButton`, `MenuBar`, `SubmenuButton`, closing on outside tap. |
-| Radio | `Radio` | Done | Options identified by index (no generic `T`). No `RadioGroup`. |
-| Slider | `Slider` | Partial | `min`, `max`, `divisions`; arrows / `+` `-` adjust. No value label, no `RangeSlider`. |
-| Switch | `Switch` | Done | No thumb icon. |
-| TimePicker | `TimePicker`, `TimeOfDay` | Partial | Input mode only (hour, minute, AM/PM fields; Up/Down adjust). Missing: the clock dial and `showTimePicker`. |
+| Checkbox | `Checkbox` | Done | Standard and `tristate: true` (`tri_value: Option<Option<bool>>`, indeterminate dash). |
+| Chip | `Chip`, `ActionChip`, `FilterChip`, `ChoiceChip`, `InputChip` | Done | Filter, choice, action, and deletable input chips. |
+| DatePicker | `CalendarDatePicker`, `DateRangePicker`, `show_date_picker`, `Date`, `DateRange` | Done | Calendar picker, date range picker, and modal dialog helper. |
+| Menu | `MenuAnchor`, `MenuItemButton`, `DropdownMenu`, `PopupMenuButton`, `MenuBar`, `SubmenuButton` | Done | Outside-tap and Escape/Back dismissal, keyboard navigation, cascading menu bars. |
+| Radio | `Radio` | Done | Accessible radio group selection. |
+| Slider | `Slider`, `RangeSlider`, `RangeValues` | Done | Mouse/touch/keyboard dragging, divisions snapping, value label pill popup, dual-thumb range slider. |
+| Switch | `Switch` | Done | Animated thumb transition + semantic `Switch` role. |
+| TimePicker | `TimePicker`, `show_time_picker`, `TimeOfDay` | Done | 12h/24h input fields plus modal dialog helper. |
 
-### Text inputs
+### Text inputs & Forms
 
 | Catalog entry | Lobo widget | Status | Notes |
 |---|---|---|---|
-| TextField | `TextField`, `TextFieldVariant` | Partial | Outlined / filled, floating label, hint, prefix / suffix icon, `obscure_text`, `max_length`, `on_changed`, `on_submitted`; text in a `Signal<String>` (the controller). Missing: cursor movement, selection, multi-line, error / helper text, input formatters. |
+| TextField | `TextField`, `TextFieldVariant`, `TextInputType` | Done | Single-line & multi-line (`max_lines`, `min_lines`), caret movement (arrows, Home/End, word jumps, Up/Down), Shift/click/double-click/triple-click/drag selection, clipboard (Cmd/Ctrl+C/X/V), IME preedit & commit, soft keyboard hints, `error_text`, `helper_text`, `obscure_text`, `max_length`. |
+| Form | `Form`, `FormController`, `TextValidator` | Done | Subtree field registration, inline validation errors, `validate()` and `reset()`. |
+| Search | `SearchBar`, `SearchAnchor` | Done | Pill search input and live filtered suggestions dropdown. |
 
-**Totals (28 catalog entries):** 14 done, 14 partial, 0 missing entirely. The missing parts are listed per row above.
+## Additional Ready-Made Widgets
 
-## Supporting widgets added
-
-These aren't catalog entries, but the components need them:
-
-- Layout: `Row`, `Column` (alignment and size options), `Stack` + `Positioned`, `Align`, `Center`,
-  `SizedBox`, `Expanded`, `Flexible`, `Spacer`, `Wrap`, `ListView` (scrolls to keep the focused
-  widget visible), `Container` (now with color, border, radius, size, margin, alignment).
-- Material: `Scaffold` (app bar, body, FAB, bottom navigation, bottom sheet, snack bar, drawer),
-  `Theme` / `ThemeData` / `ColorScheme` / `TextTheme` (Material 3 baseline, light and dark),
-  `Icon` + `Icons` (62 icons), `DefaultTextStyle`, `Text` (wrapping, `max_lines`, `style`).
-
-## Rendering
-
-- `Renderer` (`src/render/mod.rs`) is the one interface all text and widgets draw through.
-  A backend implements the primitives (rects, outlines, lines, circles, text, clipping,
-  text measuring). The widget-level methods (`draw_box`, `draw_icon`, `draw_checkbox`,
-  `draw_radio`, `draw_switch`, `draw_slider`, `draw_linear_progress`,
-  `draw_circular_progress`, `draw_focus`, `draw_caret`) have default implementations
-  built from the primitives. A future texture backend only needs the primitives, and
-  can override the rest for better quality.
-- Layout is in logical pixels using real Material sizes, so the same tree should lay out
-  identically on a pixel backend.
-- `LOBO_RENDER=plain` prints frames as plain text (used for tests and piping), and
-  `LOBO_RENDER=tree` prints the old widget-tree dump.
-
-## Cross-cutting gaps
-
-These affect every component:
-
-1. **No pointer input.** The keyboard is read in raw mode (each key acts at once, via
-   `crossterm`) when stdin and stdout are terminals, and a line at a time otherwise
-   (`LOBO_INPUT=line|raw` overrides). Tab / Shift-Tab move the focus; Enter or space presses
-   the focused widget; Ctrl+C or Ctrl+D quits. Mouse events are not handled yet.
-2. **No animation**: no ripples, state-layer transitions, indeterminate progress or sheet/drawer motion.
-3. **No hover / pressed states.** Only the focus indicator is shown.
-4. **No routes or overlay API** (`Navigator`, `showDialog`, `showModalBottomSheet`). Dialogs,
-   sheets, drawers and snack bars appear while a field is set. `MenuAnchor` is the only real
-   overlay (it is painted after the whole tree).
-5. **Focus order is paint order**, and modal surfaces don't trap the focus.
-6. **Children are matched by position and type unless keyed.** A rebuild updates existing child
-   nodes in place (state, scroll offsets and focus are kept). If items of a list are inserted,
-   removed or reordered, give each one `Widget::with_key(id)`, or state may stay at the old
-   position. A rebuilt widget rebuilds its whole subtree (only an identical child widget value is
-   skipped), so `SignalBuilder` is still the way to keep rebuilds narrow (the gallery does).
-7. **Generic widgets use indices.** `#[derive(Widget)]` doesn't support generic structs, so
-   `Radio`, `SegmentedButton` and the navigation widgets identify options by `usize`.
-8. **Terminal glyphs are approximations.** A few may be drawn two cells wide or as emoji by some
-   fonts / terminals (`⚙`, `⚠`, `➤`). Output uses 24-bit color; a terminal without truecolor support (possibly older macOS Terminal.app, not verified) will show wrong colors.
-9. **The color tokens were written from memory** of the Material 3 baseline scheme and need
-   checking against m3.material.io.
-10. **`ui!` list literals infer integers as `i32`.** Inside `[...]` each item goes through
-    `Into::into`, so write `selected: vec![1]` (or `1usize`) for a `Vec<usize>` field.
+- **Layout & Scroll**: `Row`, `Column`, `Stack`, `Positioned`, `Align`, `Center`, `SizedBox`, `Expanded`, `Flexible`, `Spacer`, `Wrap`, `Container`, `Grid` / `TaffyBox`, `ListView`, `ListViewBuilder` (virtualized), `GridView` (virtualized), `SingleChildScrollView`, `Scrollbar`, `ScrollController`, `RefreshIndicator`, `Carousel`.
+- **Media, Visuals & Interaction**: `Image` (`ImageSource::{Data, PngBytes, File}` with off-thread PNG decoding), `CircleAvatar` (`Avatar`), `Opacity`, `ClipRRect`, `MouseRegion`, `GestureDetector`, `Dismissible`, `Draggable`, `DragTarget`, `CustomPaint`.
+- **Data & Flows**: `DataTable` (`DataColumn`, `DataRow`, `DataCell`, sortable headers), `Stepper` (`Step`).
+- **Implicit Animations**: `AnimatedContainer`, `AnimatedOpacity`, `AnimatedSwitcher`, `AnimatedValue`, `AnimatedSpring`.
+- **Platform & Accessibility**: `App`, `Scaffold`, `Theme`, `MediaQuery`, `SafeArea`, `Overlay`, `ModalBarrier`, `Semantics`.

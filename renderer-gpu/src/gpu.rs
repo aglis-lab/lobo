@@ -1,13 +1,18 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::error::Error;
 
-use renderer::{Border, Color, DrawCmd, Offset, Rect, Renderer, Size, TextPaint};
+use lobo_renderer::{
+  Border, Color, DrawCmd, ImageData, ImageFit, Offset, Rect, Renderer, Size, TextPaint,
+};
 use wgpu::CurrentSurfaceTexture;
 
-use crate::text::{GlyphQuad, TextEngine};
+use crate::batch::{Batch, DrawSegment, NO_UV, Vertex, corners, premul, push_quad};
+use crate::text::TextEngine;
 
 /// Canvas texels are the trait's sRGB-encoded colours, premultiplied, stored as is.
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const MAX_CACHED_IMAGES: usize = 128;
 
 /// `wgpu` renderer drawing into a persistent canvas texture.
 ///
@@ -17,16 +22,14 @@ pub struct GpuRenderer {
   gpu: Gpu,
   window: Option<Window>,
   canvas: wgpu::Texture,
-  /// The canvas as a blit source for `present`.
   canvas_bind: wgpu::BindGroup,
-  /// Physical canvas size, for the vertex shader.
   size_uniform: wgpu::Buffer,
   atlas: wgpu::Texture,
-  /// Atlas, sampler and canvas size, for the shape pipelines.
+  color_atlas: wgpu::Texture,
   shape_bind: wgpu::BindGroup,
+  images: HashMap<u64, (wgpu::Texture, wgpu::BindGroup)>,
   vertices: wgpu::Buffer,
   text: RefCell<TextEngine>,
-  /// Immediate-mode draws, rendered at the next flush.
   pending: Batch,
   width: u32,
   height: u32,
@@ -36,9 +39,19 @@ pub struct GpuRenderer {
 }
 
 impl GpuRenderer {
-  /// Creates a renderer that presents to a window `target` (e.g. `Arc<winit::window::Window>`),
-  /// sized in logical pixels at HiDPI `scale`.
+  /// Synchronously creates a renderer presenting to `target` (native platforms).
+  #[cfg(not(target_arch = "wasm32"))]
   pub fn for_window(
+    target: impl Into<wgpu::SurfaceTarget<'static>>,
+    logical_width: f32,
+    logical_height: f32,
+    scale: f32,
+  ) -> Result<Self, Box<dyn Error>> {
+    pollster::block_on(Self::for_window_async(target, logical_width, logical_height, scale))
+  }
+
+  /// Asynchronously creates a renderer presenting to `target` (works on WebGPU, WebGL2, and native).
+  pub async fn for_window_async(
     target: impl Into<wgpu::SurfaceTarget<'static>>,
     logical_width: f32,
     logical_height: f32,
@@ -46,25 +59,37 @@ impl GpuRenderer {
   ) -> Result<Self, Box<dyn Error>> {
     let instance = wgpu::Instance::default();
     let surface = instance.create_surface(target)?;
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-      compatible_surface: Some(&surface),
-      ..Default::default()
-    }))?;
-    let mut r = GpuRenderer::new(Gpu::new(&adapter)?, logical_width, logical_height, scale);
+    let adapter = instance
+      .request_adapter(&wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+      })
+      .await?;
+    let mut r =
+      GpuRenderer::new(Gpu::new_async(&adapter).await?, logical_width, logical_height, scale);
     r.window = Some(Window::new(&r.gpu, &adapter, surface, r.width, r.height)?);
     Ok(r)
   }
 
-  /// Creates an offscreen renderer (tests, PNG export); read it back with
-  /// [`GpuRenderer::read_rgba8`].
+  /// Synchronously creates an offscreen renderer (tests, PNG export on native).
+  #[cfg(not(target_arch = "wasm32"))]
   pub fn headless(
     logical_width: f32,
     logical_height: f32,
     scale: f32,
   ) -> Result<Self, Box<dyn Error>> {
+    pollster::block_on(Self::headless_async(logical_width, logical_height, scale))
+  }
+
+  /// Asynchronously creates an offscreen renderer.
+  pub async fn headless_async(
+    logical_width: f32,
+    logical_height: f32,
+    scale: f32,
+  ) -> Result<Self, Box<dyn Error>> {
     let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    Ok(GpuRenderer::new(Gpu::new(&adapter)?, logical_width, logical_height, scale))
+    let adapter = instance.request_adapter(&Default::default()).await?;
+    Ok(GpuRenderer::new(Gpu::new_async(&adapter).await?, logical_width, logical_height, scale))
   }
 
   /// Creates an offscreen renderer on the same device and scale, for an overlay that
@@ -100,18 +125,21 @@ impl GpuRenderer {
       usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
       view_formats: &[],
     });
-    let shape_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-      label: Some("lobo shapes"),
-      layout: &gpu.shape_layout,
-      entries: &[
-        wgpu::BindGroupEntry {
-          binding: 0,
-          resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
-        },
-        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gpu.sampler) },
-        wgpu::BindGroupEntry { binding: 2, resource: size_uniform.as_entire_binding() },
-      ],
+    let color_atlas = device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("lobo color glyph atlas"),
+      size: wgpu::Extent3d {
+        width: TextEngine::COLOR_ATLAS_SIZE,
+        height: TextEngine::COLOR_ATLAS_SIZE,
+        depth_or_array_layers: 1,
+      },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: CANVAS_FORMAT,
+      usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+      view_formats: &[],
     });
+    let shape_bind = gpu.shape_bind_group(&atlas, &color_atlas, &size_uniform);
     let vertices = vertex_buffer(device, 1024 * size_of::<Vertex>() as u64);
     let logical = Size::new(logical_width, logical_height);
     GpuRenderer {
@@ -120,7 +148,9 @@ impl GpuRenderer {
       canvas_bind,
       size_uniform,
       atlas,
+      color_atlas,
       shape_bind,
+      images: HashMap::new(),
       vertices,
       text: RefCell::new(TextEngine::new()),
       pending: Batch::new(scale, logical),
@@ -152,7 +182,6 @@ impl GpuRenderer {
     self.logical_width = logical_width;
     self.logical_height = logical_height;
     self.scale = scale;
-    // A new texture starts transparent; queued draws were for the old canvas.
     (self.canvas, self.canvas_bind) = self.gpu.canvas(width, height);
     self.gpu.queue.write_buffer(
       &self.size_uniform,
@@ -188,10 +217,7 @@ impl GpuRenderer {
   }
 
   /// Copies the canvas, then each overlay's canvas at its logical offset, to the window and
-  /// presents it. Returns `false` when the window took no frame (e.g. not yet visible), so
-  /// the caller should try again; always `true` for a headless renderer.
-  ///
-  /// Overlays are shown as last rendered: their queued immediate draws are not flushed.
+  /// presents it. Returns `false` when the window took no frame; always `true` headless.
   pub fn present(&mut self, overlays: &[(&GpuRenderer, Offset)]) -> bool {
     self.flush();
     let Some(window) = &self.window else {
@@ -204,7 +230,6 @@ impl GpuRenderer {
         window.surface.configure(&self.gpu.device, &window.config);
         return false;
       }
-      // Timeout, occluded window (macOS before it is first shown) or a validation error.
       _ => return false,
     };
     let view = frame.texture.create_view(&Default::default());
@@ -216,7 +241,6 @@ impl GpuRenderer {
     true
   }
 
-  /// Replaces `target` with the canvas, then blends each overlay's canvas over it.
   fn composite(
     &self,
     target: &wgpu::TextureView,
@@ -242,29 +266,87 @@ impl GpuRenderer {
   }
 
   /// The canvas as premultiplied RGBA8, row-major, `width() * height() * 4` bytes.
+  #[cfg(not(target_arch = "wasm32"))]
   pub fn read_rgba8(&mut self) -> Vec<u8> {
     self.flush();
     self.gpu.read(&self.canvas)
   }
 
-  /// Renders queued immediate-mode draws, keeping the clip stack.
   fn flush(&mut self) {
     if self.pending.clear.is_none() && self.pending.verts.is_empty() {
       return;
     }
     let clips = std::mem::take(&mut self.pending.clips);
-    let fresh = Batch { clips, ..Batch::new(self.scale, self.size()) };
+    let opacities = std::mem::take(&mut self.pending.opacities);
+    let fresh = Batch { clips, opacities, ..Batch::new(self.scale, self.size()) };
     let batch = std::mem::replace(&mut self.pending, fresh);
     self.render(&batch, None);
   }
 
-  /// Draws `batch` into the canvas in one pass. With `damage` (physical `[x, y, w, h]`), the
-  /// pass is scissored to it and first erases it: the CPU backend also redraws damage from
-  /// transparent, so a translucent first fill must not blend with the old frame.
+  fn ensure_image_cached(&mut self, image: &ImageData) {
+    if self.images.contains_key(&image.id) {
+      return;
+    }
+    if self.images.len() >= MAX_CACHED_IMAGES {
+      self.images.clear();
+    }
+    let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("lobo image"),
+      size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: CANVAS_FORMAT,
+      usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+      view_formats: &[],
+    });
+    let mut premul_bytes = Vec::with_capacity(image.rgba.len());
+    for &[r, g, b, a] in image.rgba.as_chunks::<4>().0 {
+      if a == 255 {
+        premul_bytes.extend_from_slice(&[r, g, b, 255]);
+      } else if a == 0 {
+        premul_bytes.extend_from_slice(&[0, 0, 0, 0]);
+      } else {
+        let af = u16::from(a);
+        premul_bytes.extend_from_slice(&[
+          ((u16::from(r) * af + 127) / 255) as u8,
+          ((u16::from(g) * af + 127) / 255) as u8,
+          ((u16::from(b) * af + 127) / 255) as u8,
+          a,
+        ]);
+      }
+    }
+    self.gpu.queue.write_texture(
+      wgpu::TexelCopyTextureInfo {
+        texture: &tex,
+        mip_level: 0,
+        origin: wgpu::Origin3d::ZERO,
+        aspect: wgpu::TextureAspect::All,
+      },
+      &premul_bytes,
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(image.width * 4),
+        rows_per_image: None,
+      },
+      wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+    );
+    let bind = self.gpu.shape_bind_group(&tex, &self.color_atlas, &self.size_uniform);
+    self.images.insert(image.id, (tex, bind));
+  }
+
   fn render(&mut self, batch: &Batch, damage: Option<[u32; 4]>) {
+    // Upload any referenced images before creating the render pass.
+    for seg in &batch.segments {
+      if let DrawSegment::Image { image, .. } = seg {
+        self.ensure_image_cached(image);
+      }
+    }
     let gpu = &self.gpu;
     if batch.text {
-      self.text.get_mut().upload(&gpu.queue, &self.atlas);
+      let te = self.text.get_mut();
+      te.upload(&gpu.queue, &self.atlas);
+      te.upload_color(&gpu.queue, &self.color_atlas);
     }
     let erase = if damage.is_some() { 6 } else { 0 };
     let count = erase + batch.verts.len();
@@ -273,7 +355,6 @@ impl GpuRenderer {
       self.vertices = vertex_buffer(&gpu.device, bytes.next_power_of_two());
     }
     if erase > 0 {
-      // A transparent quad over the canvas; its output is zero whatever the clip.
       let mut quad = Vec::with_capacity(6);
       let canvas = [0.0, 0.0, self.width as f32, self.height as f32];
       push_quad(&mut quad, Vertex::default(), corners(canvas), NO_UV);
@@ -303,7 +384,21 @@ impl GpuRenderer {
       }
       if !batch.verts.is_empty() {
         pass.set_pipeline(&gpu.blend);
-        pass.draw(erase as u32..count as u32, 0..1);
+        let base = erase as u32;
+        for seg in &batch.segments {
+          match seg {
+            DrawSegment::Shapes(range) => {
+              pass.set_bind_group(0, &self.shape_bind, &[]);
+              pass.draw(base + range.start..base + range.end, 0..1);
+            }
+            DrawSegment::Image { image, range } => {
+              if let Some((_, bind)) = self.images.get(&image.id) {
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(base + range.start..base + range.end, 0..1);
+              }
+            }
+          }
+        }
       }
     }
     gpu.queue.submit([encoder.finish()]);
@@ -324,8 +419,8 @@ impl Renderer for GpuRenderer {
   }
 
   fn clear(&mut self, color: Color) {
-    // Everything queued so far would be covered: drop it and start the next pass with `color`.
     self.pending.verts.clear();
+    self.pending.segments.clear();
     self.pending.clear = Some(color);
   }
 
@@ -365,12 +460,28 @@ impl Renderer for GpuRenderer {
     self.queue_cmd(DrawCmd::Text { origin, text: text.into(), paint: paint.clone() });
   }
 
+  fn draw_image(&mut self, image: &ImageData, rect: Rect, fit: ImageFit) {
+    self.queue_cmd(DrawCmd::Image { image: image.clone(), rect, fit });
+  }
+
   fn push_clip(&mut self, rect: Rect) {
     self.queue_cmd(DrawCmd::PushClip(rect));
   }
 
+  fn push_clip_rrect(&mut self, rect: Rect, radius: f32) {
+    self.queue_cmd(DrawCmd::PushClipRRect { rect, radius });
+  }
+
   fn pop_clip(&mut self) {
     self.queue_cmd(DrawCmd::PopClip);
+  }
+
+  fn push_opacity(&mut self, opacity: f32) {
+    self.queue_cmd(DrawCmd::PushOpacity(opacity));
+  }
+
+  fn pop_opacity(&mut self) {
+    self.queue_cmd(DrawCmd::PopOpacity);
   }
 
   fn draw_batch(&mut self, damage: Rect, cmds: &[DrawCmd]) {
@@ -392,30 +503,33 @@ impl Renderer for GpuRenderer {
   }
 }
 
-/// Device, queue and the canvas pipelines; shared (cloned) by overlays.
 #[derive(Clone)]
 struct Gpu {
   device: wgpu::Device,
   queue: wgpu::Queue,
   shader: wgpu::ShaderModule,
-  /// Atlas, sampler and canvas size.
   shape_layout: wgpu::BindGroupLayout,
-  /// A texture to blit, and the sampler.
   blit_layout: wgpu::BindGroupLayout,
   sampler: wgpu::Sampler,
-  /// Shapes blended premultiplied source-over.
+  linear_sampler: wgpu::Sampler,
   blend: wgpu::RenderPipeline,
-  /// Shapes replacing what is below (erasing damage).
   replace: wgpu::RenderPipeline,
 }
 
 impl Gpu {
-  fn new(adapter: &wgpu::Adapter) -> Result<Self, Box<dyn Error>> {
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-      label: Some("lobo"),
-      required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-      ..Default::default()
-    }))?;
+  async fn new_async(adapter: &wgpu::Adapter) -> Result<Self, Box<dyn Error>> {
+    #[cfg(target_arch = "wasm32")]
+    let base_limits = wgpu::Limits::downlevel_webgl2_defaults();
+    #[cfg(not(target_arch = "wasm32"))]
+    let base_limits = wgpu::Limits::downlevel_defaults();
+
+    let (device, queue) = adapter
+      .request_device(&wgpu::DeviceDescriptor {
+        label: Some("lobo"),
+        required_limits: base_limits.using_resolution(adapter.limits()),
+        ..Default::default()
+      })
+      .await?;
     let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
       binding,
@@ -427,8 +541,8 @@ impl Gpu {
       },
       count: None,
     };
-    let sampler_entry = wgpu::BindGroupLayoutEntry {
-      binding: 1,
+    let sampler_entry = |binding| wgpu::BindGroupLayoutEntry {
+      binding,
       visibility: wgpu::ShaderStages::FRAGMENT,
       ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
       count: None,
@@ -445,13 +559,25 @@ impl Gpu {
     };
     let shape_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
       label: Some("lobo shapes"),
-      entries: &[texture_entry(0), sampler_entry, size_entry],
+      entries: &[
+        texture_entry(0),
+        sampler_entry(1),
+        size_entry,
+        texture_entry(3),
+        sampler_entry(4),
+      ],
     });
     let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
       label: Some("lobo blit"),
-      entries: &[texture_entry(0), sampler_entry],
+      entries: &[texture_entry(0), sampler_entry(1)],
     });
-    let sampler = device.create_sampler(&Default::default()); // Nearest.
+    let sampler = device.create_sampler(&Default::default());
+    let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+      label: Some("lobo linear"),
+      mag_filter: wgpu::FilterMode::Linear,
+      min_filter: wgpu::FilterMode::Linear,
+      ..Default::default()
+    });
     let shape = |blend| {
       let target =
         wgpu::ColorTargetState { format: CANVAS_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL };
@@ -459,10 +585,54 @@ impl Gpu {
     };
     let blend = shape(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
     let replace = shape(None);
-    Ok(Gpu { device, queue, shader, shape_layout, blit_layout, sampler, blend, replace })
+    Ok(Gpu {
+      device,
+      queue,
+      shader,
+      shape_layout,
+      blit_layout,
+      sampler,
+      linear_sampler,
+      blend,
+      replace,
+    })
   }
 
-  /// A transparent canvas texture and its blit bind group.
+  fn shape_bind_group(
+    &self,
+    primary_tex: &wgpu::Texture,
+    color_atlas: &wgpu::Texture,
+    size_uniform: &wgpu::Buffer,
+  ) -> wgpu::BindGroup {
+    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("lobo shapes"),
+      layout: &self.shape_layout,
+      entries: &[
+        wgpu::BindGroupEntry {
+          binding: 0,
+          resource: wgpu::BindingResource::TextureView(
+            &primary_tex.create_view(&Default::default()),
+          ),
+        },
+        wgpu::BindGroupEntry {
+          binding: 1,
+          resource: wgpu::BindingResource::Sampler(&self.sampler),
+        },
+        wgpu::BindGroupEntry { binding: 2, resource: size_uniform.as_entire_binding() },
+        wgpu::BindGroupEntry {
+          binding: 3,
+          resource: wgpu::BindingResource::TextureView(
+            &color_atlas.create_view(&Default::default()),
+          ),
+        },
+        wgpu::BindGroupEntry {
+          binding: 4,
+          resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+        },
+      ],
+    })
+  }
+
   fn canvas(&self, width: u32, height: u32) -> (wgpu::Texture, wgpu::BindGroup) {
     let texture = self.device.create_texture(&wgpu::TextureDescriptor {
       label: Some("lobo canvas"),
@@ -493,7 +663,7 @@ impl Gpu {
     (texture, bind)
   }
 
-  /// Copies a 4-byte-per-texel `texture` back to the CPU, row-major, without row padding.
+  #[cfg(not(target_arch = "wasm32"))]
   fn read(&self, texture: &wgpu::Texture) -> Vec<u8> {
     let (width, height) = (texture.width(), texture.height());
     let row = width * 4;
@@ -530,7 +700,6 @@ impl Gpu {
   }
 }
 
-/// A window surface and the pipelines that blit canvases onto it.
 struct Window {
   surface: wgpu::Surface<'static>,
   config: wgpu::SurfaceConfiguration,
@@ -548,7 +717,6 @@ impl Window {
     let caps = surface.get_capabilities(adapter);
     let mut config =
       surface.get_default_config(adapter, width, height).ok_or("surface not supported")?;
-    // A plain 8-bit format passes canvas values through unchanged.
     let plain = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
     if let Some(format) = caps.formats.iter().find(|f| plain.contains(f)) {
       config.format = *format;
@@ -563,11 +731,8 @@ impl Window {
   }
 }
 
-/// Pipelines that blit canvases onto a target of one format.
 struct Blit {
-  /// Replaces the target with the canvas.
   copy: wgpu::RenderPipeline,
-  /// Blends an overlay canvas over the target.
   over: wgpu::RenderPipeline,
 }
 
@@ -582,8 +747,6 @@ impl Blit {
   }
 }
 
-/// A render pipeline over `vs_{entry}` / `fs_{entry}` in `shader.wgsl`, with values for its
-/// `override` constants.
 fn pipeline(
   device: &wgpu::Device,
   shader: &wgpu::ShaderModule,
@@ -657,251 +820,10 @@ fn physical_size(logical_width: f32, logical_height: f32, scale: f32, max: u32) 
   (w, h)
 }
 
-/// Premultiplied colour in 0..1, still sRGB-encoded (blending happens in that space).
-fn premul(c: Color) -> [f32; 4] {
-  let a = f32::from(c.a) / 255.0;
-  [f32::from(c.r) / 255.0 * a, f32::from(c.g) / 255.0 * a, f32::from(c.b) / 255.0 * a, a]
-}
-
-// Primitive kinds; must match the constants in `shader.wgsl`.
-const SOLID: u32 = 0;
-const FILL: u32 = 1;
-const STROKE: u32 = 2;
-const LINE: u32 = 3;
-const GLYPH: u32 = 4;
-
-/// Clip rect that clips nothing.
-const NO_CLIP: [f32; 4] = [-1e9, -1e9, 1e9, 1e9];
-const NO_UV: [[f32; 2]; 4] = [[0.0; 2]; 4];
-
-/// One vertex of a primitive; every coordinate is in physical pixels.
-#[repr(C)]
-#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex {
-  pos: [f32; 2],
-  /// Atlas coordinates (glyphs only).
-  uv: [f32; 2],
-  /// Premultiplied RGBA.
-  color: [f32; 4],
-  /// Rounded rect: centre and half size; line: both end points.
-  shape: [f32; 4],
-  /// Corner radius, and half the stroke or line width.
-  extra: [f32; 2],
-  /// Clip rect: left, top, right, bottom.
-  clip: [f32; 4],
-  kind: u32,
-}
-
-impl Vertex {
-  const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
-    4 => Float32x2, 5 => Float32x4, 6 => Uint32,
-  ];
-  const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-    array_stride: size_of::<Vertex>() as u64,
-    step_mode: wgpu::VertexStepMode::Vertex,
-    attributes: &Self::ATTRIBUTES,
-  };
-}
-
-/// Vertices for one render pass, built from draw commands in order.
-struct Batch {
-  scale: f32,
-  /// Logical canvas size, which `DrawCmd::Clear` fills.
-  canvas: Size,
-  verts: Vec<Vertex>,
-  /// Clip stack in logical pixels; each entry is already intersected with the one below.
-  clips: Vec<Rect>,
-  /// Whether `TextEngine::begin_batch` ran for this batch (text or paths use the atlas).
-  text: bool,
-  /// Colour the pass starts by filling the canvas with (`Renderer::clear`).
-  clear: Option<Color>,
-}
-
-impl Batch {
-  fn new(scale: f32, canvas: Size) -> Self {
-    Batch { scale, canvas, verts: Vec::new(), clips: Vec::new(), text: false, clear: None }
-  }
-
-  fn push(&mut self, cmd: &DrawCmd, text: &mut TextEngine) {
-    let clipped_out = self.clips.last().is_some_and(Rect::is_empty);
-    if clipped_out && !matches!(cmd, DrawCmd::PushClip(_) | DrawCmd::PopClip) {
-      return;
-    }
-    let s = self.scale;
-    match cmd {
-      DrawCmd::Clear(color) => {
-        let v = self.vertex(*color, SOLID);
-        let size = self.canvas;
-        push_quad(&mut self.verts, v, corners([0.0, 0.0, size.width * s, size.height * s]), NO_UV);
-      }
-      DrawCmd::FillRect { rect, color, radius } => {
-        if color.a == 0 || rect.is_empty() {
-          return;
-        }
-        let radius = radius.clamp(0.0, rect.width.min(rect.height) / 2.0);
-        self.rounded_rect(FILL, *rect, radius, 0.0, *color);
-      }
-      DrawCmd::StrokeRect { rect, border, radius } => {
-        if border.color.a == 0 || border.width <= 0.0 || rect.is_empty() {
-          return;
-        }
-        // Like the CPU backend: stroke the rect inset by half the width, so it stays inside.
-        let half = border.width.min(rect.width).min(rect.height) / 2.0;
-        let line = rect.deflate(half, half, half, half);
-        let radius = (radius - half).clamp(0.0, line.width.min(line.height) / 2.0);
-        self.rounded_rect(STROKE, line, radius, half, border.color);
-      }
-      DrawCmd::FillCircle { center, radius, color } => {
-        if color.a == 0 || *radius <= 0.0 {
-          return;
-        }
-        self.rounded_rect(FILL, circle_bounds(*center, *radius), *radius, 0.0, *color);
-      }
-      DrawCmd::StrokeCircle { center, radius, border } => {
-        if border.color.a == 0 || border.width <= 0.0 || *radius <= 0.0 {
-          return;
-        }
-        let bounds = circle_bounds(*center, *radius);
-        self.rounded_rect(STROKE, bounds, *radius, border.width / 2.0, border.color);
-      }
-      DrawCmd::Line { from, to, color, width } => {
-        if color.a == 0 || *width <= 0.0 {
-          return;
-        }
-        let (a, b) = ([from.x * s, from.y * s], [to.x * s, to.y * s]);
-        let half = width * s / 2.0;
-        // A quad along the segment, padded by the caps plus a pixel for anti-aliasing.
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dy);
-        let (ux, uy) = if len > 0.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
-        let pad = half + 1.0;
-        let (ex, ey, nx, ny) = (ux * pad, uy * pad, -uy * pad, ux * pad);
-        let pos = [
-          [a[0] - ex + nx, a[1] - ey + ny],
-          [b[0] + ex + nx, b[1] + ey + ny],
-          [b[0] + ex - nx, b[1] + ey - ny],
-          [a[0] - ex - nx, a[1] - ey - ny],
-        ];
-        let v = Vertex {
-          shape: [a[0], a[1], b[0], b[1]],
-          extra: [0.0, half],
-          ..self.vertex(*color, LINE)
-        };
-        push_quad(&mut self.verts, v, pos, NO_UV);
-      }
-      DrawCmd::Polygon { points, color } => {
-        if color.a == 0 || points.len() < 3 {
-          return;
-        }
-        // A triangle fan with aliased edges (fine for convex polygons).
-        let v = self.vertex(*color, SOLID);
-        let at = |p: &Offset| Vertex { pos: [p.x * s, p.y * s], ..v };
-        for pair in points[1..].windows(2) {
-          self.verts.extend([at(&points[0]), at(&pair[0]), at(&pair[1])]);
-        }
-      }
-      DrawCmd::Text { origin, text: string, paint } => {
-        if paint.color.a == 0 || string.is_empty() {
-          return;
-        }
-        self.begin_atlas(text);
-        let mut quads = Vec::new();
-        text.glyph_quads(*origin, string, paint, s, &mut quads);
-        for q in quads {
-          self.glyph(q, paint.color);
-        }
-      }
-      // Paths are rasterized on the CPU into the atlas, cached like glyphs.
-      DrawCmd::FillPath { d, origin, scale, color } => {
-        if color.a == 0 {
-          return;
-        }
-        self.begin_atlas(text);
-        if let Some(q) = text.path_quad(d, *origin, *scale, None, s) {
-          self.glyph(q, *color);
-        }
-      }
-      DrawCmd::StrokePath { d, origin, scale, border } => {
-        if border.color.a == 0 || border.width <= 0.0 {
-          return;
-        }
-        self.begin_atlas(text);
-        if let Some(q) = text.path_quad(d, *origin, *scale, Some(border.width), s) {
-          self.glyph(q, border.color);
-        }
-      }
-      DrawCmd::PushClip(rect) => {
-        let clip = self.clips.last().map_or(*rect, |c| c.intersect(rect));
-        self.clips.push(clip);
-      }
-      DrawCmd::PopClip => {
-        self.clips.pop();
-      }
-    }
-  }
-
-  fn begin_atlas(&mut self, text: &mut TextEngine) {
-    if !self.text {
-      text.begin_batch();
-      self.text = true;
-    }
-  }
-
-  /// A quad sampling the atlas, tinted `color`.
-  fn glyph(&mut self, q: GlyphQuad, color: Color) {
-    let v = self.vertex(color, GLYPH);
-    let [x, y, w, h] = q.rect;
-    let [u0, v0, u1, v1] = q.uv;
-    let uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
-    push_quad(&mut self.verts, v, corners([x, y, x + w, y + h]), uv);
-  }
-
-  /// A vertex template with `color`, `kind` and the current clip.
-  fn vertex(&self, color: Color, kind: u32) -> Vertex {
-    let s = self.scale;
-    let clip =
-      self.clips.last().map_or(NO_CLIP, |c| [c.x * s, c.y * s, c.right() * s, c.bottom() * s]);
-    Vertex { color: premul(color), clip, kind, ..Vertex::default() }
-  }
-
-  /// A `FILL` or `STROKE` quad for the logical rounded rect `rect`, padded by the stroke's
-  /// `half` width plus a pixel for anti-aliasing.
-  fn rounded_rect(&mut self, kind: u32, rect: Rect, radius: f32, half: f32, color: Color) {
-    let s = self.scale;
-    let c = rect.center();
-    let v = Vertex {
-      shape: [c.x * s, c.y * s, rect.width * s / 2.0, rect.height * s / 2.0],
-      extra: [radius * s, half * s],
-      ..self.vertex(color, kind)
-    };
-    let pad = half * s + 1.0;
-    let r = [rect.x * s - pad, rect.y * s - pad, rect.right() * s + pad, rect.bottom() * s + pad];
-    push_quad(&mut self.verts, v, corners(r), NO_UV);
-  }
-}
-
-fn circle_bounds(center: Offset, radius: f32) -> Rect {
-  Rect::new(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0)
-}
-
-/// Corners of `[left, top, right, bottom]`, clockwise from the top-left.
-fn corners([x0, y0, x1, y1]: [f32; 4]) -> [[f32; 2]; 4] {
-  [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-}
-
-/// Appends the quad `pos` as two triangles, with atlas coordinates `uv`.
-fn push_quad(out: &mut Vec<Vertex>, v: Vertex, pos: [[f32; 2]; 4], uv: [[f32; 2]; 4]) {
-  for i in [0, 1, 2, 0, 2, 3] {
-    out.push(Vertex { pos: pos[i], uv: uv[i], ..v });
-  }
-}
-
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
   use super::*;
 
-  /// What `present` puts in a window of `format`, read back as raw bytes.
   fn composited(format: wgpu::TextureFormat) -> Option<Vec<u8>> {
     let mut r = GpuRenderer::headless(8.0, 4.0, 1.0).ok()?;
     r.clear(Color::RED);
@@ -935,12 +857,10 @@ mod tests {
     let red = vec![0xF4, 0x43, 0x36, 255];
     assert_eq!(px(&plain, 0, 0), red);
     assert_eq!(px(&plain, 3, 2), red);
-    // Premultiplied half-white over red: 128 + c * 127 / 255.
     assert_eq!(px(&plain, 4, 2), [250, 161, 155, 255]);
     assert_eq!(px(&plain, 5, 3), [250, 161, 155, 255]);
     assert_eq!(px(&plain, 6, 2), red);
 
-    // An sRGB window shows the same bytes for opaque pixels: the shader undoes its encoding.
     let srgb = composited(wgpu::TextureFormat::Rgba8UnormSrgb).unwrap();
     for (a, b) in px(&srgb, 0, 0).iter().zip(&red) {
       assert!(a.abs_diff(*b) <= 1, "{:?}", px(&srgb, 0, 0));

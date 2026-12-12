@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use renderer::*;
+use lobo_renderer::*;
 
 struct Spy {
   size: Cell<Size>,

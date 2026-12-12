@@ -1,9 +1,20 @@
 [package]
-name = "renderer"
+name = "lobo-renderer"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Backend-agnostic drawing trait, retained display-list scene, frame codec, and shared text shaping for Lobo."
+repository = "https://github.com/aglis-lab/lobo"
+keywords = ["gui", "ui", "renderer", "scene", "lobo"]
+categories = ["gui", "graphics", "rendering"]
+
+[features]
+default = []
+# Shared Parley text shaper & UI-side `MeasureRenderer`, enabled by backends and host runners.
+text = ["dep:parley"]
 
 [dependencies]
 # SVG path parsing, for path bounds.
 kurbo = "0.13"
+parley = { version = "0.13", optional = true }
+web-time = "1"

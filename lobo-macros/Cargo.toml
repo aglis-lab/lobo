@@ -3,6 +3,10 @@ name = "lobo-macros"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Procedural macros (`ui!`, `#[derive(Widget)]`, `#[derive(Model)]`) for Lobo."
+repository = "https://github.com/aglis-lab/lobo"
+keywords = ["gui", "ui", "macros", "flutter", "lobo"]
+categories = ["gui"]
 
 [lib]
 proc-macro = true

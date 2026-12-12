@@ -1,75 +1,48 @@
-//! Text: `parley` shaping and layout, `swash` glyph rasterization into an R8 atlas.
+//! Text: `parley` shaping and layout, `swash` glyph rasterization into an R8 coverage atlas
+//! and a secondary RGBA8 color atlas (for color emoji glyphs), plus cached SVG path masks.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 
-use parley::{
-  FontContext, FontData, FontFamily, FontFamilyName, FontStyle, FontWeight, GenericFamily, Layout,
-  LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty,
-};
-use renderer::{ICON_FONT, Offset, Size, TextPaint};
+use lobo_renderer::{Offset, ParleyTextShaper, Size, TextPaint};
+use parley::{FontData, PositionedLayoutItem};
 use swash::FontRef;
 use swash::scale::image::{Content, Image};
-use swash::scale::{Render, ScaleContext, Source};
+use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Cap, Fill, Format, Join, Mask, Stroke, Style, Transform};
 
-const MAX_CACHE_ENTRIES: usize = 2048;
-
-// Same list as the CPU backend, so both backends pick the same fonts.
-const DEFAULT_FONT_FAMILIES: &[FontFamilyName<'static>] = &[
-  FontFamilyName::Generic(GenericFamily::SystemUi),
-  FontFamilyName::Generic(GenericFamily::SansSerif),
-  #[cfg(target_os = "macos")]
-  FontFamilyName::Named(Cow::Borrowed("Apple Symbols")),
-  #[cfg(target_os = "macos")]
-  FontFamilyName::Named(Cow::Borrowed("Zapf Dingbats")),
-  #[cfg(target_os = "windows")]
-  FontFamilyName::Named(Cow::Borrowed("Segoe UI Symbol")),
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-  FontFamilyName::Named(Cow::Borrowed("DejaVu Sans")),
-];
-
 const SIZE: u32 = TextEngine::ATLAS_SIZE;
+const COLOR_SIZE: u32 = TextEngine::COLOR_ATLAS_SIZE;
 /// Side of the opaque block at the atlas's top-left that underline quads sample.
 const SOLID: u32 = 4;
 /// Empty texels right of and below each glyph, so filtering never picks up a neighbour.
 const PAD: u32 = 1;
+/// Max rasterized mask dimension for an oversized SVG path (scaled up on GPU with linear filter).
+const MAX_PATH_MASK_DIM: f32 = 1024.0;
 
-/// One glyph (or underline) quad: where it goes on the canvas and what it samples.
+/// One glyph, underline, or path quad: where it goes on the canvas and what it samples.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GlyphQuad {
   /// Canvas rect in physical pixels: `[x, y, width, height]`.
   pub rect: [f32; 4],
   /// Normalized atlas rect: `[u0, v0, u1, v1]`. Underlines sample the atlas's solid block.
   pub uv: [f32; 4],
+  /// When `true`, sample the premultiplied RGBA8 `color_atlas` (color emoji).
+  pub color: bool,
+  /// When `true`, sample the R8 atlas with linear filtering (scaled oversized SVG paths).
+  pub linear: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CacheKey {
-  text: String,
-  family: Option<&'static str>,
-  size_bits: u32,
-  scale_bits: u32,
-  bold: bool,
-  italic: bool,
-}
-
-/// One rasterized glyph: the font instance, size and shear it was drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GlyphKey {
   font: u64,
   index: u32,
   glyph: u16,
   size_bits: u32,
-  /// Hash of the run's normalized variation coordinates.
   coords: u64,
   skew_bits: u32,
 }
 
-/// Where a cached glyph's coverage sits in the atlas, and its offset from the pen position
-/// (`left` to the right, `top` above the baseline). Zero-sized for blank glyphs.
 #[derive(Clone, Copy, Debug, Default)]
 struct Slot {
   x: u32,
@@ -78,113 +51,61 @@ struct Slot {
   height: u32,
   left: i32,
   top: i32,
+  color: bool,
+  /// Ratio of physical destination size to rasterized atlas size (`1.0` for normal glyphs/paths).
+  dest_scale: f32,
 }
 
-/// Shapes, measures and rasterizes text into a CPU-side coverage atlas that the
-/// renderer uploads to an `R8Unorm` texture of `ATLAS_SIZE` x `ATLAS_SIZE`.
+/// Shapes, measures and rasterizes text into CPU-side R8 and RGBA8 atlases uploaded to GPU.
 pub(crate) struct TextEngine {
-  font_cx: FontContext,
-  layout_cx: LayoutContext<()>,
-  cache: HashMap<CacheKey, Arc<Layout<()>>>,
+  shaper: ParleyTextShaper,
   scale_cx: ScaleContext,
   glyphs: HashMap<GlyphKey, Slot>,
-  /// Rasterized paths, keyed by (hash of the path data, physical scale bits, stroke bits).
   paths: HashMap<(u64, u32, u32), Slot>,
   atlas: Atlas,
+  color_atlas: ColorAtlas,
 }
 
 impl TextEngine {
   pub(crate) const ATLAS_SIZE: u32 = 2048;
+  pub(crate) const COLOR_ATLAS_SIZE: u32 = 1024;
 
   pub(crate) fn new() -> Self {
-    let mut font_cx = FontContext::new();
-    font_cx.collection.register_fonts(ICON_FONT.to_vec().into(), None);
     TextEngine {
-      font_cx,
-      layout_cx: LayoutContext::new(),
-      cache: HashMap::new(),
+      shaper: ParleyTextShaper::new(),
       scale_cx: ScaleContext::new(),
       glyphs: HashMap::new(),
       paths: HashMap::new(),
       atlas: Atlas::new(),
+      color_atlas: ColorAtlas::new(),
     }
   }
 
   /// Registers a custom font (TTF/OTF/TTC) and clears cached layouts.
   pub(crate) fn register_font(&mut self, data: Vec<u8>) {
-    self.font_cx.collection.register_fonts(data.into(), None);
-    // Glyphs are keyed by font blob, so the atlas stays valid.
-    self.cache.clear();
-  }
-
-  fn layout(&mut self, text: &str, paint: &TextPaint, scale: f32) -> Arc<Layout<()>> {
-    let size = paint.size.max(1.0);
-    let key = CacheKey {
-      text: text.to_owned(),
-      family: paint.family,
-      size_bits: size.to_bits(),
-      scale_bits: scale.to_bits(),
-      bold: paint.bold,
-      italic: paint.italic,
-    };
-    if let Some(cached) = self.cache.get(&key) {
-      return Arc::clone(cached);
-    }
-    if self.cache.len() >= MAX_CACHE_ENTRIES {
-      self.cache.clear();
-    }
-
-    let mut builder = self.layout_cx.ranged_builder(&mut self.font_cx, text, scale, true);
-    let family = match paint.family {
-      Some(name) => FontFamily::Single(FontFamilyName::Named(Cow::Borrowed(name))),
-      None => FontFamily::List(Cow::Borrowed(DEFAULT_FONT_FAMILIES)),
-    };
-    builder.push_default(StyleProperty::FontFamily(family));
-    builder.push_default(StyleProperty::FontSize(size));
-    builder.push_default(StyleProperty::LineHeight(LineHeight::NORMAL));
-    if paint.bold {
-      builder.push_default(StyleProperty::FontWeight(FontWeight::SEMI_BOLD));
-    }
-    if paint.italic {
-      builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
-    }
-
-    let mut layout = builder.build(text);
-    layout.break_all_lines(None);
-    let layout = Arc::new(layout);
-    self.cache.insert(key, Arc::clone(&layout));
-    layout
+    self.shaper.register_font(data);
   }
 
   /// One-line size of `text` in logical pixels; agrees with `glyph_quads`.
   pub(crate) fn measure_text(&mut self, text: &str, paint: &TextPaint, scale: f32) -> Size {
-    let inv_scale = 1.0 / scale;
-    if text.is_empty() {
-      let probe = self.layout(" ", paint, scale);
-      return Size::new(0.0, probe.height() * inv_scale);
-    }
-    let layout = self.layout(text, paint, scale);
-    let width = layout.full_width() * inv_scale;
-    let height = if layout.height() > 0.0 {
-      layout.height() * inv_scale
-    } else {
-      self.layout(" ", paint, scale).height() * inv_scale
-    };
-    Size::new(width, height)
+    self.shaper.measure_text(text, paint, scale)
   }
 
-  /// Call at the start of each batch: resets the atlas if it is nearly full, so glyphs are
-  /// never evicted in the middle of a batch.
+  /// Resets whichever atlas is nearly full at the start of a batch so glyphs are never
+  /// evicted mid-batch.
   pub(crate) fn begin_batch(&mut self) {
     if self.atlas.used() > SIZE / 4 * 3 {
-      self.glyphs.clear();
+      self.glyphs.retain(|_, s| s.color);
       self.paths.clear();
       self.atlas.clear();
     }
+    if self.color_atlas.used() > COLOR_SIZE / 4 * 3 {
+      self.glyphs.retain(|_, s| !s.color);
+      self.color_atlas.clear();
+    }
   }
 
-  /// Appends quads for `text` with its top-left at logical `origin`, rasterizing glyphs that
-  /// are missing from the atlas. The caller tints each quad with `paint.color`.
+  /// Appends quads for `text` with its top-left at logical `origin`.
   pub(crate) fn glyph_quads(
     &mut self,
     origin: Offset,
@@ -196,8 +117,7 @@ impl TextEngine {
     if paint.color.a == 0 || text.is_empty() {
       return;
     }
-    let layout = self.layout(text, paint, scale);
-    // Whole physical pixels, like the CPU backend, so hinted glyphs stay sharp.
+    let layout = self.shaper.layout(text, paint, scale);
     let ox = (origin.x * scale).round();
     let oy = (origin.y * scale).round();
 
@@ -231,9 +151,19 @@ impl TextEngine {
             Some(slot) => *slot,
             None => {
               let image = rasterize(&mut self.scale_cx, font, font_size, &coords, skew, glyph);
-              // A full atlas skips the glyph, uncached, until `begin_batch` makes room.
-              let Some(slot) = self.atlas.insert(image.as_ref()) else {
-                continue;
+              let slot = match image.as_ref() {
+                Some(img) if img.content == Content::Color => {
+                  let Some(s) = self.color_atlas.insert(img) else {
+                    continue;
+                  };
+                  s
+                }
+                other => {
+                  let Some(s) = self.atlas.insert(other) else {
+                    continue;
+                  };
+                  s
+                }
               };
               self.glyphs.insert(key, slot);
               slot
@@ -242,7 +172,7 @@ impl TextEngine {
           if slot.width == 0 || slot.height == 0 {
             continue;
           }
-          let s = SIZE as f32;
+          let atlas_dim = if slot.color { COLOR_SIZE as f32 } else { SIZE as f32 };
           out.push(GlyphQuad {
             rect: [
               ox + g.x.round() + slot.left as f32,
@@ -251,33 +181,36 @@ impl TextEngine {
               slot.height as f32,
             ],
             uv: [
-              slot.x as f32 / s,
-              slot.y as f32 / s,
-              (slot.x + slot.width) as f32 / s,
-              (slot.y + slot.height) as f32 / s,
+              slot.x as f32 / atlas_dim,
+              slot.y as f32 / atlas_dim,
+              (slot.x + slot.width) as f32 / atlas_dim,
+              (slot.y + slot.height) as f32 / atlas_dim,
             ],
+            color: slot.color,
+            linear: false,
           });
         }
 
         if paint.underline {
-          // Like the CPU decoration (without skipping ink): `underline_offset` is the
-          // top edge's height above the baseline, at least one logical pixel thick.
           let metrics = run.font_metrics();
           let x0 = glyph_run.offset().round();
           let x1 = (glyph_run.offset() + glyph_run.advance()).round();
           let y = (glyph_run.baseline() - metrics.underline_offset).round();
           let height = metrics.underline_size.max(scale).round().max(1.0);
           let centre = SOLID as f32 / 2.0 / SIZE as f32;
-          out.push(GlyphQuad { rect: [ox + x0, oy + y, x1 - x0, height], uv: [centre; 4] });
+          out.push(GlyphQuad {
+            rect: [ox + x0, oy + y, x1 - x0, height],
+            uv: [centre; 4],
+            color: false,
+            linear: false,
+          });
         }
       }
     }
   }
 
-  /// Quad for SVG path data `d`, scaled by `path_scale` with its origin at logical `origin`
-  /// (rounded to whole physical pixels): filled, or stroked `stroke` path units wide with round
-  /// caps and joins. The mask is cached in the atlas like a glyph. `None` when the path is
-  /// empty or doesn't fit the atlas.
+  /// Quad for SVG path data `d`. Paths larger than the atlas are rasterized at a reduced
+  /// scale and drawn linearly upscaled to the full physical destination rect instead of skipped.
   pub(crate) fn path_quad(
     &mut self,
     d: &str,
@@ -296,17 +229,27 @@ impl TextEngine {
         let mut line = Stroke::new(0.0);
         let style: Style = match stroke {
           Some(width) => {
-            // In path units: zeno scales the stroke with the transform.
             line.width = width;
             line.cap(Cap::Round).join(Join::Round);
             line.into()
           }
           None => Fill::NonZero.into(),
         };
+        // Check bounds first so oversized paths scale down to fit rather than vanishing.
+        let mut raster_k = k;
+        let mut dest_scale = 1.0f32;
+        if let Some((bw, bh)) = svg_path_extent(d, stroke) {
+          let phys_max = (bw.max(bh) * k).max(1.0);
+          if phys_max > MAX_PATH_MASK_DIM {
+            raster_k = k * (MAX_PATH_MASK_DIM / phys_max);
+            dest_scale = k / raster_k;
+          }
+        }
         let (data, placement) =
-          Mask::new(d).style(style).transform(Some(Transform::scale(k, k))).render();
+          Mask::new(d).style(style).transform(Some(Transform::scale(raster_k, raster_k))).render();
         let image = Image { source: Source::Outline, content: Content::Mask, placement, data };
-        let slot = self.atlas.insert(Some(&image))?;
+        let mut slot = self.atlas.insert(Some(&image))?;
+        slot.dest_scale = dest_scale;
         self.paths.insert(key, slot);
         slot
       }
@@ -315,20 +258,27 @@ impl TextEngine {
       return None;
     }
     let s = SIZE as f32;
+    let ds = if slot.dest_scale > 0.0 { slot.dest_scale } else { 1.0 };
     let (ox, oy) = ((origin.x * scale).round(), (origin.y * scale).round());
     Some(GlyphQuad {
-      rect: [ox + slot.left as f32, oy + slot.top as f32, slot.width as f32, slot.height as f32],
+      rect: [
+        ox + slot.left as f32 * ds,
+        oy + slot.top as f32 * ds,
+        slot.width as f32 * ds,
+        slot.height as f32 * ds,
+      ],
       uv: [
         slot.x as f32 / s,
         slot.y as f32 / s,
         (slot.x + slot.width) as f32 / s,
         (slot.y + slot.height) as f32 / s,
       ],
+      color: false,
+      linear: (ds - 1.0).abs() > 1e-3,
     })
   }
 
-  /// Uploads atlas pixels changed since the last call into `texture`
-  /// (`R8Unorm`, `ATLAS_SIZE` x `ATLAS_SIZE`).
+  /// Uploads changed R8 atlas pixels into `texture`.
   pub(crate) fn upload(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
     let Some([x0, y0, x1, y1]) = self.atlas.dirty.take() else {
       return;
@@ -340,15 +290,43 @@ impl TextEngine {
         origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
         aspect: wgpu::TextureAspect::All,
       },
-      // Rows keep the atlas pitch; `write_texture` needs no 256-byte row alignment.
       &self.atlas.pixels[(y0 * SIZE + x0) as usize..],
       wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE), rows_per_image: None },
       wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
     );
   }
+
+  /// Uploads changed RGBA8 color-emoji atlas pixels into `texture`.
+  pub(crate) fn upload_color(&mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+    let Some([x0, y0, x1, y1]) = self.color_atlas.dirty.take() else {
+      return;
+    };
+    let start = ((y0 * COLOR_SIZE + x0) * 4) as usize;
+    queue.write_texture(
+      wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+        aspect: wgpu::TextureAspect::All,
+      },
+      &self.color_atlas.pixels[start..],
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(COLOR_SIZE * 4),
+        rows_per_image: None,
+      },
+      wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
+    );
+  }
 }
 
-/// Rasterizes one glyph outline to 8-bit coverage at `size` physical pixels per em.
+fn svg_path_extent(d: &str, stroke: Option<f32>) -> Option<(f32, f32)> {
+  // Quick bounding estimate using zeno's parser at unit scale.
+  let (_, p) = Mask::new(d).render();
+  let pad = stroke.unwrap_or(0.0);
+  Some((p.width as f32 + pad, p.height as f32 + pad))
+}
+
 fn rasterize(
   cx: &mut ScaleContext,
   font: &FontData,
@@ -358,23 +336,22 @@ fn rasterize(
   glyph: u16,
 ) -> Option<Image> {
   let font_ref = FontRef::from_index(font.data.data(), font.index as usize)?;
-  // A stable id lets swash reuse its parsed font and hinting state across calls.
   let id = [font.data.id(), u64::from(font.index)];
   let mut scaler =
     cx.builder_with_id(font_ref, id).size(size).hint(true).normalized_coords(coords).build();
-  // Synthetic italic: shear right by the run's angle (outlines are y-up here).
   let shear = (skew != 0.0).then(|| Transform::skew(Angle::from_degrees(skew), Angle::ZERO));
-  Render::new(&[Source::Outline]).format(Format::Alpha).transform(shear).render(&mut scaler, glyph)
+  Render::new(&[Source::ColorBitmap(StrikeWith::BestFit), Source::ColorOutline(0), Source::Outline])
+    .format(Format::Alpha)
+    .transform(shear)
+    .render(&mut scaler, glyph)
 }
 
-/// CPU copy of the coverage atlas, packed in shelves: left to right, then top to bottom.
+/// CPU copy of the R8 coverage atlas, packed in shelves.
 struct Atlas {
   pixels: Vec<u8>,
-  /// Next free position on the current shelf, and the shelf's height so far.
   x: u32,
   y: u32,
   shelf: u32,
-  /// Region changed since the last upload: `[x0, y0, x1, y1]`.
   dirty: Option<[u32; 4]>,
 }
 
@@ -386,12 +363,10 @@ impl Atlas {
     atlas
   }
 
-  /// Rows in use, counted from the top.
   fn used(&self) -> u32 {
     self.y + self.shelf
   }
 
-  /// Empties the atlas but for the solid block that underlines sample.
   fn clear(&mut self) {
     let used = self.used();
     self.pixels[..(used * SIZE) as usize].fill(0);
@@ -403,10 +378,9 @@ impl Atlas {
     (self.x, self.y, self.shelf) = (SOLID + PAD, 0, SOLID + PAD);
   }
 
-  /// Copies a glyph's coverage into free space. `None` when the atlas is full.
   fn insert(&mut self, image: Option<&Image>) -> Option<Slot> {
     let Some(image) = image.filter(|i| i.placement.width > 0 && i.placement.height > 0) else {
-      return Some(Slot::default());
+      return Some(Slot { dest_scale: 1.0, ..Slot::default() });
     };
     let (w, h) = (image.placement.width, image.placement.height);
     if self.x + w + PAD > SIZE {
@@ -426,7 +400,99 @@ impl Atlas {
     }
     self.mark(x, y, x + w, y + h);
     let p = image.placement;
-    Some(Slot { x, y, width: w, height: h, left: p.left, top: p.top })
+    Some(Slot {
+      x,
+      y,
+      width: w,
+      height: h,
+      left: p.left,
+      top: p.top,
+      color: false,
+      dest_scale: 1.0,
+    })
+  }
+
+  fn mark(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+    self.dirty = Some(match self.dirty {
+      Some([a, b, c, d]) => [a.min(x0), b.min(y0), c.max(x1), d.max(y1)],
+      None => [x0, y0, x1, y1],
+    });
+  }
+}
+
+/// CPU copy of the premultiplied RGBA8 color glyph atlas (emoji), packed in shelves.
+struct ColorAtlas {
+  pixels: Vec<u8>,
+  x: u32,
+  y: u32,
+  shelf: u32,
+  dirty: Option<[u32; 4]>,
+}
+
+impl ColorAtlas {
+  fn new() -> Self {
+    ColorAtlas {
+      pixels: vec![0; (COLOR_SIZE * COLOR_SIZE * 4) as usize],
+      x: 0,
+      y: 0,
+      shelf: 0,
+      dirty: None,
+    }
+  }
+
+  fn used(&self) -> u32 {
+    self.y + self.shelf
+  }
+
+  fn clear(&mut self) {
+    let used = self.used();
+    if used > 0 {
+      self.pixels[..(used * COLOR_SIZE * 4) as usize].fill(0);
+      self.mark(0, 0, COLOR_SIZE, used);
+    }
+    (self.x, self.y, self.shelf) = (0, 0, 0);
+  }
+
+  fn insert(&mut self, image: &Image) -> Option<Slot> {
+    let (w, h) = (image.placement.width, image.placement.height);
+    if w == 0 || h == 0 {
+      return Some(Slot { color: true, dest_scale: 1.0, ..Slot::default() });
+    }
+    if self.x + w + PAD > COLOR_SIZE {
+      (self.x, self.y, self.shelf) = (0, self.y + self.shelf, 0);
+    }
+    if self.x + w + PAD > COLOR_SIZE || self.y + h + PAD > COLOR_SIZE {
+      return None;
+    }
+    let (x, y) = (self.x, self.y);
+    self.x += w + PAD;
+    self.shelf = self.shelf.max(h + PAD);
+
+    for row in 0..h as usize {
+      let src_row = &image.data[row * w as usize * 4..(row + 1) * w as usize * 4];
+      let dst_start = ((y as usize + row) * COLOR_SIZE as usize + x as usize) * 4;
+      let dst_row = &mut self.pixels[dst_start..dst_start + w as usize * 4];
+      for (dst_px, src_px) in
+        dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row.as_chunks::<4>().0)
+      {
+        let a = u16::from(src_px[3]);
+        *dst_px = if a == 255 {
+          *src_px
+        } else if a == 0 {
+          [0, 0, 0, 0]
+        } else {
+          [
+            ((u16::from(src_px[0]) * a + 127) / 255) as u8,
+            ((u16::from(src_px[1]) * a + 127) / 255) as u8,
+            ((u16::from(src_px[2]) * a + 127) / 255) as u8,
+            src_px[3],
+          ]
+        };
+      }
+    }
+    self.mark(x, y, x + w, y + h);
+    let p = image.placement;
+    Some(Slot { x, y, width: w, height: h, left: p.left, top: p.top, color: true, dest_scale: 1.0 })
   }
 
   fn mark(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
@@ -458,7 +524,6 @@ mod tests {
     engine.atlas.pixels[y * SIZE as usize + x]
   }
 
-  /// Sum of atlas coverage under a quad's uv rect.
   fn coverage(engine: &TextEngine, uv: [f32; 4]) -> u32 {
     let s = SIZE as f32;
     let [x0, y0, x1, y1] = uv.map(|c| (c * s) as usize);
@@ -531,7 +596,6 @@ mod tests {
     let mut engine = TextEngine::new();
     for quad in quads(&mut engine, "Hi", &paint()) {
       assert!(quad.uv.iter().all(|c| (0.0..=1.0).contains(c)));
-      // One texel per physical pixel, so the GPU samples texel centres.
       assert_eq!((quad.uv[2] - quad.uv[0]) * SIZE as f32, quad.rect[2]);
       assert!(coverage(&engine, quad.uv) > 0);
     }
@@ -555,7 +619,7 @@ mod tests {
     engine.begin_batch();
     assert_eq!(engine.glyphs.len(), 2);
 
-    engine.atlas.y = SIZE - 64; // as if many glyphs had been packed
+    engine.atlas.y = SIZE - 64;
     let used = engine.atlas.used();
     engine.begin_batch();
     assert!(engine.glyphs.is_empty());
@@ -570,6 +634,17 @@ mod tests {
     engine.atlas.y = SIZE - 2;
     assert!(quads(&mut engine, "W", &paint()).is_empty());
     assert!(engine.glyphs.is_empty());
+  }
+
+  #[test]
+  fn oversized_svg_path_scales_into_atlas_instead_of_dropping() {
+    let mut engine = TextEngine::new();
+    // 24x24 square scaled by 150 -> 3600px (> 2048px atlas size)
+    let q = engine
+      .path_quad("M0 0 H24 V24 H0 Z", Offset::ZERO, 150.0, None, 1.0)
+      .expect("oversized path should still produce a quad");
+    assert!(q.linear, "oversized path uses linear filtering");
+    assert!(q.rect[2] > 3000.0 && q.rect[3] > 3000.0, "quad covers full scaled size: {:?}", q.rect);
   }
 
   #[test]
@@ -593,7 +668,6 @@ mod tests {
     let mut engine = TextEngine::new();
     quads(&mut engine, "Hi", &paint());
     engine.upload(&queue, &texture);
-    // The second upload is a rect that starts mid-row.
     quads(&mut engine, "World", &paint());
     assert!(engine.atlas.dirty.is_some_and(|[x0, ..]| x0 > 0));
     engine.upload(&queue, &texture);

@@ -1,13 +1,17 @@
 [package]
-name = "renderer-cpu"
+name = "lobo-renderer-cpu"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "CPU vector & text rasterizer backend for Lobo built on vello_cpu and parley."
+repository = "https://github.com/aglis-lab/lobo"
+keywords = ["gui", "ui", "renderer", "cpu", "lobo"]
+categories = ["gui", "graphics", "rendering"]
 
 [dependencies]
 parley = "0.13"
-renderer = { path = "../renderer" }
-vello_cpu = { version = "0.4", features = ["png", "multithreading"] }
+lobo-renderer = { version = "0.1.0", path = "../renderer", features = ["text"] }
+vello_cpu = { version = "0.4", features = ["png"] }
 
-[dev-dependencies]
-lobo = { path = ".." }
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+vello_cpu = { version = "0.4", features = ["png", "multithreading"] }

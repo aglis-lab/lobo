@@ -1,5 +1,4 @@
-//! GPU renderer backed by `wgpu`: SDF quads for shapes, a glyph atlas for text.
-
+mod batch;
 mod gpu;
 mod text;
 

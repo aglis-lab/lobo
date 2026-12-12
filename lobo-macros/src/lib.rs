@@ -2,7 +2,7 @@
 //! can be constructed with named arguments, with compile-time checking of
 //! required fields.
 //!
-//! ```ignore
+//! ```text
 //! #[derive(Widget)]
 //! struct Container {
 //!     #[widget(optional)]   // may be omitted, falls back to Default::default()
@@ -11,7 +11,8 @@
 //! }
 //! ```
 //!
-//! `#[widget(optional)]` on the struct makes every field optional.
+//! `#[widget(optional)]` on the struct makes every field optional. See the `lobo`
+//! crate documentation for runnable examples.
 
 mod model;
 
@@ -74,47 +75,44 @@ fn setter_param_plain(ty: &Type) -> (TokenStream2, TokenStream2) {
   if is_primitive(ty) {
     return (quote!(#ty), quote!(value));
   }
-  if let Type::Path(p) = ty {
-    if let Some(seg) = p.path.segments.last() {
-      if seg.ident == "Rc" || seg.ident == "Box" {
-        // `Rc<dyn Trait>` / `Box<dyn Trait>`: `Into` can't unsize a concrete value (e.g. a
-        // closure), so accept `impl Trait` and wrap it in `Rc::new` or `Box::new`.
-        if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
-          if let Some(syn::GenericArgument::Type(Type::TraitObject(obj))) = args.args.first() {
-            let bounds = &obj.bounds;
-            let wrap = if seg.ident == "Rc" {
-              quote!(::std::rc::Rc::new(value))
-            } else {
-              quote!(::std::boxed::Box::new(value))
-            };
-            return (quote!(impl #bounds + 'static), wrap);
-          }
-        }
+  if let Type::Path(p) = ty
+    && let Some(seg) = p.path.segments.last()
+  {
+    if (seg.ident == "Rc" || seg.ident == "Box")
+      && let syn::PathArguments::AngleBracketed(args) = &seg.arguments
+      && let Some(syn::GenericArgument::Type(Type::TraitObject(obj))) = args.args.first()
+    {
+      // `Rc<dyn Trait>` / `Box<dyn Trait>`: `Into` can't unsize a concrete value (e.g. a
+      // closure), so accept `impl Trait` and wrap it in `Rc::new` or `Box::new`.
+      let bounds = &obj.bounds;
+      let wrap = if seg.ident == "Rc" {
+        quote!(::std::rc::Rc::new(value))
+      } else {
+        quote!(::std::boxed::Box::new(value))
+      };
+      return (quote!(impl #bounds + 'static), wrap);
+    }
+    if seg.ident == "Option"
+      && let syn::PathArguments::AngleBracketed(args) = &seg.arguments
+      && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+    {
+      // `Option<f32>`: exact type, so `width: 100.0` infers to `f32`.
+      if is_primitive(inner) {
+        return (quote!(#inner), quote!(::core::option::Option::Some(value)));
       }
-      if seg.ident == "Option" {
-        if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
-          if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-            // `Option<f32>`: exact type, so `width: 100.0` infers to `f32`.
-            if is_primitive(inner) {
-              return (quote!(#inner), quote!(::core::option::Option::Some(value)));
-            }
-            return (
-              quote!(impl ::lobo::IntoOptionArg<#inner, __M>),
-              quote!(::lobo::IntoOptionArg::into_option_arg(value)),
-            );
-          }
-        }
-      }
-      if seg.ident == "Vec" {
-        if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
-          if let Some(syn::GenericArgument::Type(item)) = args.args.first() {
-            return (
-              quote!(impl ::core::iter::IntoIterator<Item = #item>),
-              quote!(::core::iter::Iterator::collect(::core::iter::IntoIterator::into_iter(value))),
-            );
-          }
-        }
-      }
+      return (
+        quote!(impl ::lobo::IntoOptionArg<#inner, __M>),
+        quote!(::lobo::IntoOptionArg::into_option_arg(value)),
+      );
+    }
+    if seg.ident == "Vec"
+      && let syn::PathArguments::AngleBracketed(args) = &seg.arguments
+      && let Some(syn::GenericArgument::Type(item)) = args.args.first()
+    {
+      return (
+        quote!(impl ::core::iter::IntoIterator<Item = #item>),
+        quote!(::core::iter::Iterator::collect(::core::iter::IntoIterator::into_iter(value))),
+      );
     }
   }
   (quote!(impl ::core::convert::Into<#ty>), quote!(value.into()))
@@ -281,7 +279,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
   });
 
   Ok(quote! {
-    #[allow(non_camel_case_types, non_snake_case, dead_code)]
+    #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::type_complexity)]
     const _: () = {
       #vis struct #unset;
 
@@ -330,7 +328,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
 // ui!
 // ---------------------------------------------------------------------------
 
-/// ```ignore
+/// ```text
 /// ui!(Container {
 ///     padding: Padding { left: 8.0 },
 ///     child: Column {
@@ -518,11 +516,11 @@ fn parse_fields(stream: TokenStream2, errors: &mut Vec<syn::Error>) -> Vec<(Iden
         let value = parse_value(content, errors);
         if value.is_none() {
           recover(content);
-        } else if !content.is_empty() {
-          if let Err(e) = content.parse::<Token![,]>() {
-            errors.push(e);
-            recover(content);
-          }
+        } else if !content.is_empty()
+          && let Err(e) = content.parse::<Token![,]>()
+        {
+          errors.push(e);
+          recover(content);
         }
         fields.push((field, value));
       }
@@ -553,11 +551,11 @@ fn parse_value(input: ParseStream, errors: &mut Vec<syn::Error>) -> Option<Value
             Some(v) => items.push(v),
             None => recover(inner),
           }
-          if !inner.is_empty() {
-            if let Err(e) = inner.parse::<Token![,]>() {
-              errors.push(e);
-              recover(inner);
-            }
+          if !inner.is_empty()
+            && let Err(e) = inner.parse::<Token![,]>()
+          {
+            errors.push(e);
+            recover(inner);
           }
         }
         Ok(())
@@ -611,11 +609,11 @@ fn for_each_tail(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
 fn for_each_block_tail(block: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
   let Some(last) = block.stmts.last_mut() else { return };
   // `{ ui!(...) }` parses as a macro statement; treat it as an expression.
-  if let Stmt::Macro(m) = last {
-    if m.semi_token.is_none() {
-      let mac = Expr::Macro(syn::ExprMacro { attrs: m.attrs.clone(), mac: m.mac.clone() });
-      *last = Stmt::Expr(mac, None);
-    }
+  if let Stmt::Macro(m) = last
+    && m.semi_token.is_none()
+  {
+    let mac = Expr::Macro(syn::ExprMacro { attrs: m.attrs.clone(), mac: m.mac.clone() });
+    *last = Stmt::Expr(mac, None);
   }
   if let Stmt::Expr(tail, None) = last {
     for_each_tail(tail, f);

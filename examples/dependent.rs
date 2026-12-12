@@ -283,7 +283,7 @@ impl Renderer for NullRenderer {
   fn pop_clip(&mut self) {}
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
   dotenvy::dotenv().ok();
   env_logger::init();
 
@@ -291,5 +291,5 @@ fn main() {
   let app =
     ui!(Root { child: Provider { create: move |_| Store::new(strategy), child: Hello {} } });
 
-  run(app, &mut NullRenderer);
+  run(app, &mut NullRenderer)
 }

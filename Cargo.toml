@@ -3,48 +3,142 @@ name = "lobo"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Flutter-inspired declarative Rust UI framework with reactive signals, retained rendering, Material 3 widgets, and cross-platform desktop/web/mobile runners."
+repository = "https://github.com/aglis-lab/lobo"
+readme = "README.md"
+keywords = ["gui", "ui", "flutter", "widgets", "material"]
+categories = ["gui"]
+exclude = [".claude/", ".github/", ".env.example", "mobile/", "include/", "scripts/", "docs/"]
 
 [features]
 default = ["cpu"]
+# Embedded CPU rasterizer (for headless PNG export and iOS/Android `LoboView` FFI without `winit`).
+embedded-cpu = ["dep:lobo-renderer-cpu"]
 cpu = [
-  "dep:renderer-cpu",
+  "embedded-cpu",
   "dep:winit",
   "dep:softbuffer",
   "dep:raw-window-handle",
   "dep:objc2",
   "dep:objc2-quartz-core",
 ]
-# Runs the window on `renderer-gpu` (wgpu), also when `cpu` is on; `App::render_png` stays CPU.
-gpu = ["dep:renderer-gpu", "dep:winit"]
+# Runs the window on `lobo-renderer-gpu` (wgpu), falling back to `cpu` if both are enabled.
+gpu = ["dep:lobo-renderer-gpu", "dep:winit"]
+# Standalone Android GameActivity entrypoint (`android_main`).
+android = ["dep:android-activity", "winit/android-game-activity"]
 
 [dependencies]
-anim = { path = "anim" }
-anymap3 = "1.1.0"
-rand = "0.10.4"
-taffy = "0.16"
-tokio = { version = "1.54.1", features = ["full"] }
-lobo-macros = { path = "lobo-macros" }
-renderer = { path = "renderer" }
-renderer-cpu = { path = "renderer-cpu", optional = true }
-renderer-gpu = { path = "renderer-gpu", optional = true }
-winit = { version = "0.30", optional = true }
-softbuffer = { version = "0.4", optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+lobo-core = { version = "0.1.0", path = "lobo-core" }
+lobo-renderer = { version = "0.1.0", path = "renderer", features = ["text"] }
+lobo-renderer-cpu = { version = "0.1.0", path = "renderer-cpu", optional = true }
+lobo-renderer-gpu = { version = "0.1.0", path = "renderer-gpu", optional = true }
 log = "0.4.35"
-serde = "1.0.229"
-serde_json = "1.0.154"
-anyhow = "1.0.104"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit = { version = "0.30", optional = true }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32")))'.dependencies]
+softbuffer = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["game-activity"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Element",
+  "HtmlElement",
+  "HtmlCanvasElement",
+  "HtmlInputElement",
+  "OffscreenCanvas",
+  "CanvasRenderingContext2d",
+  "ImageData",
+  "CssStyleDeclaration",
+  "Event",
+  "EventTarget",
+  "KeyboardEvent",
+  "PointerEvent",
+  "WheelEvent",
+  "CompositionEvent",
+  "InputEvent",
+  "MediaQueryList",
+  "MediaQueryListEvent",
+  "ResizeObserver",
+  "ResizeObserverEntry",
+  "DomRect",
+  "DomRectReadOnly",
+  "Navigator",
+  "Clipboard",
+  "Worker",
+  "MessageEvent",
+  "ShadowRoot",
+  "ShadowRootInit",
+  "ShadowRootMode",
+] }
 
 [workspace]
-members = ["anim", "lobo-macros", "renderer", "renderer-cpu", "renderer-gpu"]
+members = ["anim", "lobo-core", "lobo-macros", "renderer", "renderer-cpu", "renderer-gpu"]
 
 [dev-dependencies]
+anyhow = "1.0.104"
 dotenvy = "0.15.7"
 env_logger = "0.11.12"
+png = "0.18"
+rand = "0.10.4"
+serde = "1.0.229"
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+
+[[example]]
+name = "gallery"
+required-features = ["cpu"]
+
+[[example]]
+name = "bench_build"
+required-features = ["cpu"]
+
+[[example]]
+name = "bench_paint"
+required-features = ["cpu"]
+
+[[example]]
+name = "bench_list"
+required-features = ["cpu"]
+
+[[example]]
+name = "variable_list"
+required-features = ["cpu"]
+
+[[example]]
+name = "editor"
+path = "examples/editor/main.rs"
+required-features = ["gpu"]
+
+[[test]]
+name = "cpu_render"
+required-features = ["embedded-cpu"]
+
+[[test]]
+name = "cpu_retained"
+required-features = ["embedded-cpu"]
+
+[[test]]
+name = "engine_and_render_thread"
+required-features = ["cpu"]
+
+[[test]]
+name = "gpu_render"
+required-features = ["gpu"]
 
 # Optimize dependencies and the CPU pixel renderer in dev builds so software
 # rasterization (vello_cpu), text shaping (parley/harfrust), and pixel blits
@@ -52,5 +146,14 @@ env_logger = "0.11.12"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.renderer-cpu]
+[profile.dev.package.lobo-renderer-cpu]
 opt-level = 2
+
+# Size-optimized profile for WebAssembly (`scripts/build_web.sh`).
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

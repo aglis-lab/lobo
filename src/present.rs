@@ -1,10 +1,11 @@
-//! Fast triple-buffered `IOSurface` + `CALayer` presenter for macOS.
+//! Fast double-buffered `IOSurface` + `CALayer` presenter for macOS.
 //!
-//! `CALayer.contents` accepts an `IOSurface` directly, allowing WindowServer to
-//! composite the frame straight from unified GPU memory with zero `CGImage`
-//! creation, zero CoreAnimation CPU copy/swizzle, and zero per-frame allocations.
+//! `NSView` is configured as layer-hosting on the main thread in [`MacPresenter::new`];
+//! the resulting [`MacPresenter`] is `Send` so the dedicated render thread can lock an
+//! `IOSurface`, write BGRA8 pixels directly into unified memory, and assign `CALayer.contents`
+//! inside an explicit `CATransaction` off the UI thread.
 
-#![cfg(all(feature = "cpu", not(feature = "gpu"), target_os = "macos"))]
+#![cfg(all(feature = "cpu", target_os = "macos"))]
 
 use std::ffi::c_void;
 use std::ptr;
@@ -17,12 +18,17 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_PIXEL_FORMAT_BGRA: i32 = u32::from_be_bytes(*b"BGRA") as i32;
+const K_IOSURFACE_LOCK_READ_ONLY: u32 = 0x0000_0001;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
   static kCFTypeDictionaryKeyCallBacks: c_void;
   static kCFTypeDictionaryValueCallBacks: c_void;
-  fn CFNumberCreate(allocator: *const c_void, the_type: isize, value_ptr: *const c_void) -> *const c_void;
+  fn CFNumberCreate(
+    allocator: *const c_void,
+    the_type: isize,
+    value_ptr: *const c_void,
+  ) -> *const c_void;
   fn CFDictionaryCreate(
     allocator: *const c_void,
     keys: *const *const c_void,
@@ -57,6 +63,10 @@ struct IoSurface {
   bytes_per_row: usize,
   alloc_size: usize,
 }
+
+// SAFETY: `IOSurfaceRef` is a thread-safe CoreFoundation object; exclusive mutation is
+// synchronized by `IOSurfaceLock`/`IOSurfaceUnlock` and ownership by the single render thread.
+unsafe impl Send for IoSurface {}
 
 impl IoSurface {
   fn new_bgra(width: usize, height: usize) -> Option<Self> {
@@ -134,6 +144,22 @@ impl IoSurface {
     }
   }
 
+  fn read_pixels(&self, read: impl FnOnce(&[u8], usize)) -> bool {
+    unsafe {
+      if IOSurfaceLock(self.raw, K_IOSURFACE_LOCK_READ_ONLY, ptr::null_mut()) != 0 {
+        return false;
+      }
+      let base = IOSurfaceGetBaseAddress(self.raw).cast::<u8>();
+      let ok = !base.is_null() && self.alloc_size > 0;
+      if ok {
+        let slice = std::slice::from_raw_parts(base, self.alloc_size);
+        read(slice, self.bytes_per_row);
+      }
+      IOSurfaceUnlock(self.raw, K_IOSURFACE_LOCK_READ_ONLY, ptr::null_mut());
+      ok
+    }
+  }
+
   fn as_any_object(&self) -> &AnyObject {
     // SAFETY: `IOSurfaceRef` is toll-free bridged to `IOSurface` (Objective-C object).
     unsafe { &*self.raw.cast::<AnyObject>() }
@@ -148,6 +174,7 @@ impl Drop for IoSurface {
   }
 }
 
+/// Thread-safe handle to a `CALayer` already attached to a layer-hosting `NSView` on the main thread.
 pub(crate) struct MacPresenter {
   layer: Retained<CALayer>,
   surfaces: Vec<IoSurface>,
@@ -156,9 +183,15 @@ pub(crate) struct MacPresenter {
   last_scale: f64,
 }
 
-impl MacPresenter {
-  const MAX_SURFACES: usize = 4;
+// SAFETY: `NSView` setup runs on the main thread inside `MacPresenter::new`; CoreAnimation
+// guarantees updating `CALayer.contents` and `contentsScale` inside an explicit `CATransaction`
+// is thread-safe from a dedicated render thread.
+unsafe impl Send for MacPresenter {}
 
+impl MacPresenter {
+  const MAX_SURFACES: usize = 2;
+
+  /// Must be called on the main thread while `window` is alive.
   pub(crate) fn new(window: &winit::window::Window) -> Result<Self, String> {
     let handle = window.window_handle().map_err(|e| e.to_string())?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
@@ -191,8 +224,6 @@ impl MacPresenter {
       self.last_presented = None;
     }
 
-    // Prefer a free surface different from the one currently bound to `layer.contents`
-    // so CoreAnimation always sees a pointer change and latches the new frame without flicker.
     if let Some(idx) = self
       .surfaces
       .iter()
@@ -208,13 +239,12 @@ impl MacPresenter {
       return Some(self.surfaces.len() - 1);
     }
 
-    // All surfaces in use: pick any surface different from `last_presented` (round-robin).
     let next = self.last_presented.map_or(0, |i| (i + 1) % self.surfaces.len());
     Some(next)
   }
 
   /// Locks a pooled `BGRA8` `IOSurface`, lets `fill(buf, bytes_per_row)` write directly into
-  /// unified GPU memory, and assigns it to `CALayer.contents` without `CGImage` conversion.
+  /// unified GPU memory, and commits it to `CALayer.contents` on the calling (render) thread.
   pub(crate) fn present_bgra8(
     &mut self,
     width: usize,
@@ -240,5 +270,46 @@ impl MacPresenter {
     unsafe { self.layer.setContents(Some(surface.as_any_object())) };
     CATransaction::commit();
     self.last_presented = Some(idx);
+  }
+
+  /// Returns whether a displayed front `IOSurface` exists matching `(width, height)`.
+  pub(crate) fn has_front(&self, width: usize, height: usize) -> bool {
+    self.size == (width, height) && self.last_presented.is_some_and(|idx| idx < self.surfaces.len())
+  }
+
+  /// Locks the currently displayed front `IOSurface` read-only so the CPU renderer can
+  /// rehydrate a released backing canvas before a partial redraw.
+  pub(crate) fn read_front_bgra8(
+    &self,
+    width: usize,
+    height: usize,
+    read: impl FnOnce(&[u8], usize),
+  ) -> bool {
+    if self.size != (width, height) {
+      return false;
+    }
+    let Some(idx) = self.last_presented else {
+      return false;
+    };
+    let Some(front) = self.surfaces.get(idx) else {
+      return false;
+    };
+    front.read_pixels(read)
+  }
+
+  /// Drops non-displayed back-buffer `IOSurface`s once the render thread has been idle,
+  /// returning ~15–30 MB of Retina backing memory to macOS without touching `CALayer`.
+  pub(crate) fn trim_idle(&mut self) {
+    if self.surfaces.len() <= 1 {
+      return;
+    }
+    if let Some(keep_idx) = self.last_presented
+      && keep_idx < self.surfaces.len()
+    {
+      let kept = self.surfaces.swap_remove(keep_idx);
+      self.surfaces.clear();
+      self.surfaces.push(kept);
+      self.last_presented = Some(0);
+    }
   }
 }

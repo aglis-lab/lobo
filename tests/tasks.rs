@@ -169,3 +169,127 @@ fn a_provider_rebuild_does_not_abort_its_tasks() {
     done.peek()
   }));
 }
+
+#[test]
+fn ui_executor_runs_off_thread_work_and_wakes_host() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+  };
+
+  let ui_tid = std::thread::current().id();
+  let wakes = Arc::new(AtomicUsize::new(0));
+  let wakes_cb = wakes.clone();
+  let mut exec = UiExecutor::new(move || {
+    wakes_cb.fetch_add(1, Ordering::SeqCst);
+  })
+  .unwrap();
+
+  let worker_tid = Signal::new(None::<std::thread::ThreadId>);
+  let async_sum = Signal::new(0u32);
+
+  exec.enter(|| {
+    let tid_sig = worker_tid.clone();
+    spawn(async move {
+      let tid = off_thread(|| {
+        std::thread::sleep(Duration::from_millis(15));
+        std::thread::current().id()
+      })
+      .await?;
+      tid_sig.set(Some(tid));
+      Ok(())
+    });
+
+    let sum_sig = async_sum.clone();
+    spawn(async move {
+      let v = off_thread_async(async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        42u32
+      })
+      .await?;
+      sum_sig.set(v);
+      Ok(())
+    });
+  });
+
+  // Drive the executor like a host event loop until both tasks complete.
+  let deadline = web_time::Instant::now() + Duration::from_secs(2);
+  while (worker_tid.peek().is_none() || async_sum.peek() == 0)
+    && web_time::Instant::now() < deadline
+  {
+    exec.poll();
+    std::thread::sleep(Duration::from_millis(5));
+  }
+
+  assert_ne!(worker_tid.peek(), None, "off_thread should finish");
+  assert_ne!(worker_tid.peek(), Some(ui_tid), "off_thread must run off the UI thread");
+  assert_eq!(async_sum.peek(), 42);
+  assert!(wakes.load(Ordering::SeqCst) > 0, "completions must wake host event loop");
+}
+
+#[test]
+fn off_thread_work_is_cancelled_when_provider_unmounts() {
+  let done = Signal::new(false);
+  let shown = Signal::new(true);
+  let mut exec = UiExecutor::new(|| {}).unwrap();
+
+  let d = done.clone();
+  let node = exec.enter(|| {
+    Node::mount(
+      ui!(Screen {
+        shown: shown.clone(),
+        start: move || {
+          let d = d.clone();
+          spawn(async move {
+            let val = off_thread(|| {
+              std::thread::sleep(Duration::from_millis(40));
+              true
+            })
+            .await?;
+            d.set(val);
+            Ok(())
+          });
+        },
+        on_build: true,
+        provider: true,
+      }),
+      Context::default(),
+    )
+  });
+  exec.poll();
+
+  // Unmount provider before the off-thread work returns.
+  shown.set(false);
+  exec.enter(|| {
+    assert!(node.update());
+  });
+  exec.poll();
+  std::thread::sleep(Duration::from_millis(80));
+  exec.poll();
+  assert!(!done.peek(), "unmounted provider must discard off_thread result");
+}
+
+#[test]
+fn exit_flag_and_app_system_theme_and_close_hook() {
+  let _ = take_exit_requested();
+  exit();
+  assert!(take_exit_requested());
+  assert!(!take_exit_requested());
+
+  set_system_dark_mode(false);
+  let app = App::builder()
+    .title("Test")
+    .window_size(Size::new(900.0, 600.0))
+    .theme_mode(ThemeMode::System)
+    .on_close_requested(|| false)
+    .home(ui!(Text { text: "hi" }))
+    .build();
+  assert_eq!(app.resolved_theme().color_scheme, ColorScheme::light());
+  set_system_dark_mode(true);
+  assert_eq!(app.resolved_theme().color_scheme, ColorScheme::dark());
+  set_system_dark_mode(false);
+
+  let _root = Node::mount(Widget::from(app), Context::default());
+  assert_eq!(current_window_size(), Some(Size::new(900.0, 600.0)));
+  assert!(!allow_window_close());
+}

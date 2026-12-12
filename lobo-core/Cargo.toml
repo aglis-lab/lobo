@@ -1,0 +1,28 @@
+[package]
+name = "lobo-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Headless declarative widget tree, reactive signals, layout, Material 3 widgets, accessibility semantics, and host-driven Engine for Lobo."
+repository = "https://github.com/aglis-lab/lobo"
+keywords = ["gui", "ui", "flutter", "widgets", "material"]
+categories = ["gui"]
+
+[dependencies]
+lobo-anim = { version = "0.1.0", path = "../anim" }
+anymap3 = "1.1.0"
+taffy = "0.16"
+lobo-macros = { version = "0.1.0", path = "../lobo-macros" }
+lobo-renderer = { version = "0.1.0", path = "../renderer" }
+log = "0.4.35"
+serde = "1.0.229"
+serde_json = "1.0.154"
+anyhow = "1.0.104"
+png = "0.18"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"

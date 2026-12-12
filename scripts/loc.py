@@ -14,27 +14,42 @@ LOC_CHECKS = [
         ],
     },
     {
+        "name": "lobo-core",
+        "paths": [
+            "../lobo-core/src",
+        ],
+    },
+    {
         "name": "lobo-macros",
         "paths": [
             "../lobo-macros/src",
         ],
     },
     {
-        "name": "renderer",
+        "name": "lobo-anim",
+        "paths": [
+            "../anim/src",
+        ],
+    },
+    {
+        "name": "lobo-renderer",
         "paths": [
             "../renderer/src",
+            "../renderer/tests",
         ],
     },
     {
-        "name": "renderer-cpu",
+        "name": "lobo-renderer-cpu",
         "paths": [
             "../renderer-cpu/src",
+            "../renderer-cpu/tests",
         ],
     },
     {
-        "name": "renderer-gpu",
+        "name": "lobo-renderer-gpu",
         "paths": [
             "../renderer-gpu/src",
+            "../renderer-gpu/tests",
         ],
     },
 ]

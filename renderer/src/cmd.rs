@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Border, Color, Offset, Rect, Renderer, TextPaint};
+use crate::{Border, Color, ImageData, ImageFit, Offset, Rect, Renderer, TextPaint};
 
 /// Stable identifier of one retained layer in a [`Scene`](crate::Scene).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,8 +19,12 @@ pub enum DrawCmd {
   FillPath { d: Arc<str>, origin: Offset, scale: f32, color: Color },
   StrokePath { d: Arc<str>, origin: Offset, scale: f32, border: Border },
   Text { origin: Offset, text: Arc<str>, paint: TextPaint },
+  Image { image: ImageData, rect: Rect, fit: ImageFit },
   PushClip(Rect),
+  PushClipRRect { rect: Rect, radius: f32 },
   PopClip,
+  PushOpacity(f32),
+  PopOpacity,
 }
 
 impl DrawCmd {
@@ -41,8 +45,12 @@ impl DrawCmd {
         r.stroke_path(d, *origin, *scale, *border)
       }
       DrawCmd::Text { origin, text, paint } => r.draw_text(*origin, text, paint),
+      DrawCmd::Image { image, rect, fit } => r.draw_image(image, *rect, *fit),
       DrawCmd::PushClip(rect) => r.push_clip(*rect),
+      DrawCmd::PushClipRRect { rect, radius } => r.push_clip_rrect(*rect, *radius),
       DrawCmd::PopClip => r.pop_clip(),
+      DrawCmd::PushOpacity(opacity) => r.push_opacity(*opacity),
+      DrawCmd::PopOpacity => r.pop_opacity(),
     }
   }
 }

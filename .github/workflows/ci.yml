@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  desktop:
+    name: Desktop fmt, clippy, test, doc (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (workspace default)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (lobo headless / no default features)
+        run: cargo clippy -p lobo --no-default-features --all-targets -- -D warnings
+      - name: Clippy (lobo all features)
+        run: cargo clippy -p lobo --all-features --all-targets -- -D warnings
+      - name: Clippy (lobo gpu only)
+        run: cargo clippy -p lobo --no-default-features --features gpu --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Test lobo all features
+        run: cargo test -p lobo --all-features
+      - name: Docs
+        run: cargo doc --workspace --no-deps
+      - name: Verify crate packaging lists
+        if: runner.os == 'Linux'
+        run: |
+          for pkg in lobo-anim lobo-macros lobo-renderer lobo-renderer-cpu lobo-renderer-gpu lobo-core lobo; do
+            cargo package --list --allow-dirty -p "$pkg" >/dev/null
+          done
+
+  wasm:
+    name: Web (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check core and renderer crates on wasm32
+        run: cargo check --target wasm32-unknown-unknown -p lobo-anim -p lobo-renderer -p lobo-renderer-cpu -p lobo-renderer-gpu -p lobo-core
+      - name: Check lobo (cpu) on wasm32
+        run: cargo check --target wasm32-unknown-unknown -p lobo
+      - name: Check lobo (gpu / WebGPU+WebGL2) on wasm32
+        run: cargo check --target wasm32-unknown-unknown -p lobo --no-default-features --features gpu
+
+  mobile:
+    name: Mobile cross-checks (iOS & Android)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android
+      - name: Check iOS device & simulator
+        run: |
+          cargo check --target aarch64-apple-ios -p lobo --all-features
+          cargo check --target aarch64-apple-ios-sim -p lobo --all-features
+      - name: Check Android embedded & standalone
+        run: |
+          cargo check --target aarch64-linux-android -p lobo --no-default-features --features embedded-cpu
+          cargo check --target aarch64-linux-android -p lobo --features gpu,android

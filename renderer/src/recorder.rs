@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-  Border, Color, DisplayList, DrawCmd, Item, LayerId, Offset, Rect, Renderer, Size, TextPaint,
+  Border, Color, DisplayList, DrawCmd, ImageData, ImageFit, Item, LayerId, Offset, Rect, Renderer,
+  Size, TextPaint,
 };
 
 /// A [`Renderer`] that records primitives into a [`DisplayList`].
@@ -139,15 +140,40 @@ impl Renderer for Recorder<'_> {
     self.push_cmd(DrawCmd::Text { origin, text: Arc::from(text), paint: paint.clone() }, raw);
   }
 
+  fn draw_image(&mut self, image: &ImageData, rect: Rect, fit: ImageFit) {
+    if rect.is_empty() || image.width == 0 || image.height == 0 {
+      return;
+    }
+    self.push_cmd(DrawCmd::Image { image: image.clone(), rect, fit }, rect);
+  }
+
   fn push_clip(&mut self, rect: Rect) {
     let effective = self.clips.last().map_or(rect, |c| c.intersect(&rect));
     self.clips.push(effective);
     self.items.push(Item::Cmd(DrawCmd::PushClip(rect), rect));
   }
 
+  fn push_clip_rrect(&mut self, rect: Rect, radius: f32) {
+    let effective = self.clips.last().map_or(rect, |c| c.intersect(&rect));
+    self.clips.push(effective);
+    if radius <= 0.0 {
+      self.items.push(Item::Cmd(DrawCmd::PushClip(rect), rect));
+    } else {
+      self.items.push(Item::Cmd(DrawCmd::PushClipRRect { rect, radius }, rect));
+    }
+  }
+
   fn pop_clip(&mut self) {
     self.clips.pop();
     self.items.push(Item::Cmd(DrawCmd::PopClip, Rect::ZERO));
+  }
+
+  fn push_opacity(&mut self, opacity: f32) {
+    self.items.push(Item::Cmd(DrawCmd::PushOpacity(opacity.clamp(0.0, 1.0)), Rect::ZERO));
+  }
+
+  fn pop_opacity(&mut self) {
+    self.items.push(Item::Cmd(DrawCmd::PopOpacity, Rect::ZERO));
   }
 
   fn snap_rect(&self, rect: Rect) -> Rect {

@@ -51,7 +51,7 @@ impl Element for Root {
   fn build(&self, _context: &Context) -> Option<Widget> {
     log::trace!("Root Being called");
 
-    return Some(self.child.to_owned());
+    Some(self.child.to_owned())
   }
 }
 
@@ -123,7 +123,7 @@ impl Renderer for NullRenderer {
   fn pop_clip(&mut self) {}
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
   // Loads .env if present; variables already set in the shell take precedence.
   dotenvy::dotenv().ok();
 
@@ -133,5 +133,5 @@ fn main() {
   let app =
     ui!(Root { child: Provider { create: |_| CounterController::default(), child: Hello {} } });
 
-  run(app, &mut NullRenderer);
+  run(app, &mut NullRenderer)
 }

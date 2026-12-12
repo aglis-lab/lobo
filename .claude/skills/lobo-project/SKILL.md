@@ -48,7 +48,7 @@ and `review` when asked to review a diff, doc or plan.
 | `renderer/` | `Renderer` trait, geometry, paint types, `DrawCmd`, `Recorder`, `Scene` |
 | `renderer-cpu/` | `PixmapRenderer` software RGBA backend via `vello_cpu`, plus interactive `gallery` GUI example |
 | `renderer-gpu/` | `GpuRenderer` (`wgpu` SDF quads + glyph atlas), plus the `editor` example |
-| `docs/` | `renderer.md`, `retained-rendering.md`, `material-widgets.md`, `tickets.md` |
+| `docs/` | `renderer.md`, `retained-rendering.md`, `material-widgets.md`, `tickets.md`, `production-readiness.md` (blockers and suggested order) |
 
 ## How it works, in five lines
 

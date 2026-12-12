@@ -1,5 +1,5 @@
 [package]
-name = "lobo"
+name = "lobo-ui"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -9,6 +9,9 @@ readme = "README.md"
 keywords = ["gui", "ui", "flutter", "widgets", "material"]
 categories = ["gui"]
 exclude = [".claude/", "landing-page/", ".github/", ".env.example", "mobile/", "include/", "scripts/", "docs/"]
+
+[lib]
+name = "lobo"
 
 [features]
 default = ["cpu"]

@@ -51,9 +51,9 @@ and `review` when asked to review a diff, doc or plan.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p lobo --all-features --all-targets -- -D warnings
+cargo clippy -p lobo-ui --all-features --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p lobo --all-features
+cargo test -p lobo-ui --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 

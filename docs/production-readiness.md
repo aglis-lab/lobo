@@ -36,13 +36,13 @@ Re-verified 2026-12-12 on macOS (aarch64), after folding `lobo-anim` into `lobo-
 |---|---|
 | `cargo fmt --all -- --check` | Pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Pass (0 warnings) |
-| `cargo clippy -p lobo --all-features --all-targets -- -D warnings` | Pass (0 warnings) |
+| `cargo clippy -p lobo-ui --all-features --all-targets -- -D warnings` | Pass (0 warnings) |
 | `cargo test --workspace` | Pass (183 passed, 0 failed, 0 ignored) |
-| `cargo test -p lobo --all-features` | Pass (150 passed: CPU render, CPU retained, GPU render, engine & render thread, windows) |
+| `cargo test -p lobo-ui --all-features` | Pass (150 passed: CPU render, CPU retained, GPU render, engine & render thread, windows) |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Pass (all 6 crates) |
 | `cargo check --target wasm32-unknown-unknown -p lobo` (CPU, and `--no-default-features --features gpu`) | Pass |
-| `cargo check --target aarch64-apple-ios -p lobo --all-features` | Pass |
-| `cargo check --target aarch64-linux-android -p lobo --no-default-features --features embedded-cpu` | Pass |
+| `cargo check --target aarch64-apple-ios -p lobo-ui --all-features` | Pass |
+| `cargo check --target aarch64-linux-android -p lobo-ui --no-default-features --features embedded-cpu` | Pass |
 | File size rule (`< 1,000` lines per `.rs`; inline tests `< 500`) | Pass (largest: `renderer-cpu/src/pixmap.rs`, 959 lines) |
 | `todo!` / `unimplemented!` / `TODO` / `FIXME` in library code | None |
 | CI (`.github/workflows/ci.yml`) | Multi-OS desktop (macOS/Linux/Windows) + Web (`wasm32`) + Mobile (iOS/Android) + packaging check |

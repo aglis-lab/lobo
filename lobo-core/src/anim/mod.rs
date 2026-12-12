@@ -1,7 +1,9 @@
-//! Re-exports the standalone [`::lobo_anim`] crate plus [`lerp_color`] and declarative
-//! animation widgets ([`AnimatedValue`], [`AnimatedSpring`]).
+//! Animation primitives (curves, tweens, springs, frame ticker) plus [`lerp_color`] and
+//! declarative animation widgets ([`AnimatedValue`], [`AnimatedSpring`]).
 
-pub use ::lobo_anim::*;
+mod primitives;
+
+pub use primitives::*;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};

@@ -9,7 +9,6 @@ keywords = ["gui", "ui", "flutter", "widgets", "material"]
 categories = ["gui"]
 
 [dependencies]
-lobo-anim = { version = "0.1.0", path = "../anim" }
 anymap3 = "1.1.0"
 taffy = "0.16"
 lobo-macros = { version = "0.1.0", path = "../lobo-macros" }

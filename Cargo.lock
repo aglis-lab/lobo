@@ -1326,19 +1326,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "lobo-anim"
-version = "0.1.0"
-dependencies = [
- "web-time",
-]
-
-[[package]]
 name = "lobo-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "anymap3",
- "lobo-anim",
  "lobo-macros",
  "lobo-renderer",
  "log",

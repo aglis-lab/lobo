@@ -44,7 +44,6 @@ Render Thread:                                                           draw_ba
 lobo (winit, RenderThread, Web, Android, C ABI FFI; re-exports lobo-core)
   ├── lobo-core (widgets, signals, layout, Engine)
   │     ├── lobo-renderer
-  │     ├── lobo-anim
   │     └── lobo-macros
   ├── lobo-renderer-cpu ──▶ lobo-renderer
   └── lobo-renderer-gpu ──▶ lobo-renderer

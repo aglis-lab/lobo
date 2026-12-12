@@ -26,12 +26,6 @@ LOC_CHECKS = [
         ],
     },
     {
-        "name": "lobo-anim",
-        "paths": [
-            "../anim/src",
-        ],
-    },
-    {
         "name": "lobo-renderer",
         "paths": [
             "../renderer/src",

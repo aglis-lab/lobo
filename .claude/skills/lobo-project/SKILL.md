@@ -21,7 +21,7 @@ and `review` when asked to review a diff, doc or plan.
 
 ## Status (check it, it moves)
 
-- `lobo-core` is strictly declarative (depends only on `lobo-renderer`, `lobo-anim`, `lobo-macros` —
+- `lobo-core` is strictly declarative (depends only on `lobo-renderer`, `lobo-macros` —
   no windowing or pixel backend deps) and exposes the host-driven `Engine`.
 - `lobo` (root crate) is the main public package: re-exports `lobo-core` plus the cross-platform
   runner (`winit` shell + dedicated `lobo-render` thread with GPU→CPU fallback, Web `<canvas>` +
@@ -37,10 +37,9 @@ and `review` when asked to review a diff, doc or plan.
 | Path | What |
 | --- | --- |
 | `src/` | Top-level `lobo` public crate: re-exports `lobo-core` + desktop `runner` (+ `secondary` windows), `RenderThread`, `present`, `clipboard`, `desktop_a11y`, `web` + `web_a11y`, `android`, `ffi` |
-| `lobo-core/src/` | Pure headless core: `engine`, `executor`, `widget`, `basic`, `scroll`, `scroll_widgets`, `anchor_scroll/`, `virtual_list`, `image`, `widgets_extra`, `drag`, `window`, `dock/` (dockable panels, docs/docking.md), `navigator`, `overlay`, `media_query`, `accessibility`, `text_edit`, `clipboard`, `theme`, `tree`, `signal`, `layout`, `material/` |
+| `lobo-core/src/` | Pure headless core: `engine`, `executor`, `widget`, `basic`, `scroll`, `scroll_widgets`, `anchor_scroll/`, `virtual_list`, `image`, `widgets_extra`, `anim/` (curves, tweens, springs, animation widgets), `drag`, `window`, `dock/` (dockable panels, docs/docking.md), `navigator`, `overlay`, `media_query`, `accessibility`, `text_edit`, `clipboard`, `theme`, `tree`, `signal`, `layout`, `material/` |
 | `examples/`, `tests/` | Runnable GUI & headless examples (`gallery`, `editor`, `variable_list`, `bench_*`) and full-stack integration tests |
 | `lobo-macros/` | `ui!`, `#[derive(Widget)]`, `#[derive(Model)]` |
-| `anim/` | `lobo-anim`: curves, tweens, springs, looping phases |
 | `renderer/` | `lobo-renderer`: `Renderer`, `DrawCmd`, `Recorder`, `Scene`, `Frame` binary codec, `ParleyTextShaper` |
 | `renderer-cpu/` | `lobo-renderer-cpu`: `PixmapRenderer` (`vello_cpu`) |
 | `renderer-gpu/` | `lobo-renderer-gpu`: `GpuRenderer` (`wgpu`, SDF shapes, color emoji + mono glyph atlas, image quads) |

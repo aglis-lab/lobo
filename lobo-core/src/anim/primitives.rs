@@ -1,4 +1,4 @@
-//! Standalone, zero-dependency animation library for Lobo.
+//! Widget-independent animation primitives.
 //!
 //! Provides easing [`Curve`]s, generic [`Lerp`] + [`Tween`], physics-based [`Spring`],
 //! time-based [`AnimatedF32`], [`LoopingPhase`], and a lightweight frame ticker that

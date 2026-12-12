@@ -46,7 +46,7 @@ jobs:
       - name: Verify crate packaging lists
         if: runner.os == 'Linux'
         run: |
-          for pkg in lobo-anim lobo-macros lobo-renderer lobo-renderer-cpu lobo-renderer-gpu lobo-core lobo; do
+          for pkg in lobo-macros lobo-renderer lobo-renderer-cpu lobo-renderer-gpu lobo-core lobo; do
             cargo package --list --allow-dirty -p "$pkg" >/dev/null
           done
 
@@ -59,7 +59,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Check core and renderer crates on wasm32
-        run: cargo check --target wasm32-unknown-unknown -p lobo-anim -p lobo-renderer -p lobo-renderer-cpu -p lobo-renderer-gpu -p lobo-core
+        run: cargo check --target wasm32-unknown-unknown -p lobo-renderer -p lobo-renderer-cpu -p lobo-renderer-gpu -p lobo-core
       - name: Check lobo (cpu) on wasm32
         run: cargo check --target wasm32-unknown-unknown -p lobo
       - name: Check lobo (gpu / WebGPU+WebGL2) on wasm32

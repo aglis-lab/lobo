@@ -17,9 +17,8 @@ Lobo is a Flutter-inspired declarative Rust UI framework targeting desktop (macO
 | Crate | Purpose |
 |---|---|
 | `lobo` | Main public entry crate: re-exports `lobo-core` plus desktop `run_app` + render thread, Web canvas/worker host, Android `GameActivity` runner, headless `render_png`, and C ABI FFI (`include/lobo.h`) |
-| `lobo-core` | Strictly declarative headless widget tree, signals, layout, focus, input, navigation, overlays, Material 3 widgets, accessibility tree, and host-driven `Engine` (zero windowing or backend deps) |
+| `lobo-core` | Strictly declarative headless widget tree, signals, layout, focus, input, navigation, overlays, Material 3 widgets, animations (curves, tweens, springs), accessibility tree, and host-driven `Engine` (zero windowing or backend deps) |
 | `lobo-macros` | `ui!`, `#[derive(Widget)]`, `#[derive(Model)]` |
-| `lobo-anim` | Easing curves, tweens, springs, looping phases |
 | `lobo-renderer` | `Renderer` trait, geometry, paint/image types, `Recorder`, retained `Scene`, binary `Frame` codec, bundled fonts, shared `ParleyTextShaper` |
 | `lobo-renderer-cpu` | `PixmapRenderer` (`vello_cpu` + `parley`) |
 | `lobo-renderer-gpu` | `GpuRenderer` (`wgpu` + `parley` + `swash` + WebGPU/WebGL2) |

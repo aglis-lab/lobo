@@ -87,7 +87,7 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [workspace]
-members = ["anim", "lobo-core", "lobo-macros", "renderer", "renderer-cpu", "renderer-gpu"]
+members = ["lobo-core", "lobo-macros", "renderer", "renderer-cpu", "renderer-gpu"]
 
 [dev-dependencies]
 anyhow = "1.0.104"

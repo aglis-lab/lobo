@@ -10,7 +10,6 @@ Lobo keeps a strict separation between the headless declarative core (`lobo-core
 lobo (public crate: re-exports lobo-core + winit / RenderThread / Web / Android / C ABI FFI)
   ├── lobo-core (Engine, widgets, signals, layout, focus, navigation, accessibility)
   │     ├── lobo-renderer (Renderer trait, Scene, Frame, ParleyTextShaper)
-  │     ├── lobo-anim (curves, springs, tweens)
   │     └── lobo-macros (ui!, #[derive(Widget)], #[derive(Model)])
   ├── lobo-renderer-cpu (vello_cpu)   ──▶ lobo-renderer
   └── lobo-renderer-gpu (wgpu)        ──▶ lobo-renderer

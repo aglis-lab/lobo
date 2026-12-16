@@ -272,7 +272,7 @@ impl DockNode {
     out
   }
 
-  fn collect_panels<'a>(&'a self, out: &mut Vec<&'a PanelId>) {
+  pub(crate) fn collect_panels<'a>(&'a self, out: &mut Vec<&'a PanelId>) {
     match self {
       DockNode::Tabs { panels, .. } => out.extend(panels),
       DockNode::Split { children, .. } => children.iter().for_each(|c| c.collect_panels(out)),

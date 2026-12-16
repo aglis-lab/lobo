@@ -5,17 +5,226 @@ use crate::material::common::{Callback, disabled_fg, focus_on_open, pressable, s
 use crate::render::{Border, BoxPaint, Color, Offset, Rect, Renderer, Size, draw_box};
 use crate::theme::ThemeData;
 use crate::{
-  Center, Column, CrossAxisAlignment, Element, Icon, MainAxisAlignment, MainAxisSize, Padding, Row,
-  Widget, ui,
+  Center, Column, CrossAxisAlignment, Element, Flexible, Icon, MainAxisAlignment, MainAxisSize,
+  Padding, Row, SingleChildScrollView, Widget, ui,
 };
 
 // ---------------------------------------------------------------------------
 // Dialog
 // ---------------------------------------------------------------------------
 
-/// A modal dialog. It fills the space it is given with a scrim and centers itself,
-/// so put it last in a `Stack` above the screen while it should show
-/// (Flutter opens it with `showDialog`; there are no routes here yet).
+/// Space kept between a dialog and the window edges (Flutter's default `insetPadding`).
+const DIALOG_INSET: Padding = Padding { left: 40.0, right: 40.0, top: 24.0, bottom: 24.0 };
+
+/// A Material 3 dialog: a centered surface for any content (Flutter's `Dialog`).
+///
+/// Open it with [`crate::show_dialog`], which adds the scrim, traps focus, and closes it on
+/// Escape or an outside tap. Placed directly (last in a `Stack` above the screen), it draws
+/// its own scrim and does the same with `on_dismiss`.
+///
+/// The dialog is `width` wide (by default as wide as fits, 280 to 560 px), never wider or
+/// taller than the window minus a margin, and as tall as its child up to `max_height`. A
+/// child taller than that should scroll (e.g. a `SingleChildScrollView`, or an
+/// [`AlertDialog`], whose content scrolls).
+#[derive(Widget)]
+#[non_exhaustive]
+pub struct Dialog {
+  pub child: Widget,
+  /// Preferred width; unset is as wide as fits between 280 and 560 px.
+  #[widget(optional)]
+  pub width: Option<f32>,
+  /// Tallest the dialog may be; unset is the window height minus the margin.
+  #[widget(optional)]
+  pub max_height: Option<f32>,
+  /// Space inside the surface; unset is 24 px.
+  #[widget(optional)]
+  pub padding: Option<Padding>,
+  /// Surface color; unset is `surface_container_high`.
+  #[widget(optional)]
+  pub color: Option<Color>,
+  #[widget(optional)]
+  pub border: Option<Border>,
+  /// Corner radius; unset is 28 px.
+  #[widget(optional)]
+  pub radius: Option<f32>,
+  /// Shadow depth; unset is 3.
+  #[widget(optional)]
+  pub elevation: Option<f32>,
+  /// Called on Escape/Back or a tap outside the surface. Inside [`crate::show_dialog`] the
+  /// dialog closes itself (when `barrier_dismissible`), so this is optional there.
+  #[widget(optional)]
+  pub on_dismiss: Option<Callback>,
+}
+
+impl Element for Dialog {
+  fn build(&self, context: &crate::Context) -> Option<Widget> {
+    let dismiss = self
+      .on_dismiss
+      .clone()
+      .or_else(|| context.try_read::<crate::overlay::ModalDismissHandler>().map(|h| h.0.clone()));
+    let in_route = context.try_read::<crate::overlay::InModalRoute>().is_some();
+    let surface = Widget::from(DialogSurface {
+      child: self.child.clone(),
+      width: self.width,
+      max_height: self.max_height,
+      padding: self.padding.unwrap_or(Padding::all(24.0)),
+      color: self.color,
+      border: self.border,
+      radius: self.radius.unwrap_or(28.0),
+      elevation: self.elevation.unwrap_or(3.0),
+      on_dismiss: dismiss.clone(),
+      // `show_dialog`'s barrier already dims the screen.
+      scrim: !in_route,
+    });
+    // Escape/Back closes it; listeners without a focus id get keys nobody focused handled.
+    Some(match dismiss {
+      Some(cb) => Widget::from(crate::InputEvent {
+        event: std::rc::Rc::new(move |ev: &crate::EventKey| {
+          if ev.key == crate::keys::ESCAPE || ev.key == crate::keys::BACK {
+            cb.call();
+            ev.handle();
+          }
+        }),
+        focus_id: None,
+        focusable: false,
+        activate_on_click: None,
+        child: Some(surface),
+      }),
+      None => surface,
+    })
+  }
+}
+
+struct DialogSurface {
+  child: Widget,
+  width: Option<f32>,
+  max_height: Option<f32>,
+  padding: Padding,
+  color: Option<Color>,
+  border: Option<Border>,
+  radius: f32,
+  elevation: f32,
+  on_dismiss: Option<Callback>,
+  scrim: bool,
+}
+
+#[derive(Default)]
+struct DialogScrimState {
+  region_id: Option<u64>,
+}
+
+impl DialogSurface {
+  /// The panel's width in a `size` viewport.
+  fn panel_width(&self, size: Size) -> f32 {
+    let room = (size.width - DIALOG_INSET.horizontal()).max(0.0);
+    match self.width {
+      Some(w) => w.min(room),
+      None => room.clamp(280.0_f32.min(room), 560.0),
+    }
+  }
+}
+
+impl Element for DialogSurface {
+  fn children(&self) -> Vec<Widget> {
+    vec![self.child.clone()]
+  }
+
+  fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
+    let size = constraints.constrain(constraints.biggest());
+    let width = self.panel_width(size);
+    let room = (size.height - DIALOG_INSET.vertical()).max(0.0);
+    let height = self.max_height.map_or(room, |h| h.min(room));
+    let inner_w = (width - self.padding.horizontal()).max(0.0);
+    let child = cx.layout_child(
+      0,
+      Constraints {
+        min_width: inner_w,
+        max_width: inner_w,
+        min_height: 0.0,
+        max_height: (height - self.padding.vertical()).max(0.0),
+      },
+    );
+    let panel = Size::new(width, child.height + self.padding.vertical());
+    let at = Offset::new((size.width - panel.width) / 2.0, (size.height - panel.height) / 2.0);
+    cx.place_child(0, Offset::new(at.x + self.padding.left, at.y + self.padding.top));
+    size
+  }
+
+  fn paint(&self, cx: &mut PaintCx) {
+    let scheme = cx.theme().color_scheme;
+    let rect = cx.rect();
+    if self.scrim {
+      cx.renderer.fill_rect(rect, scheme.scrim.with_opacity(0.45), 0.0);
+    }
+    // Same geometry as `layout`: the child sits `padding` inside a centered panel.
+    let child = cx.child_rect(0);
+    let width = self.panel_width(rect.size());
+    let panel = Rect::new(
+      rect.center().x - width / 2.0,
+      child.y - self.padding.top,
+      width,
+      child.height + self.padding.vertical(),
+    );
+    draw_box(
+      &mut cx.renderer,
+      panel,
+      &BoxPaint {
+        color: self.color.unwrap_or(scheme.surface_container_high),
+        border: self.border,
+        radius: self.radius,
+        elevation: self.elevation,
+      },
+    );
+    // Trap Tab focus inside the dialog, and keep presses from what is painted behind it
+    // (before the region below, so the region is above that floor).
+    cx.mark_modal_barrier();
+    // Block pointer input behind the dialog; a press outside the panel dismisses it.
+    let state = cx.state::<DialogScrimState>();
+    let id = *state.borrow_mut().region_id.get_or_insert_with(crate::pointer::alloc_region_id);
+    let on_dismiss = self.on_dismiss.clone();
+    cx.register_pointer(
+      id,
+      std::rc::Rc::new(move |ev: &crate::PointerEvent, _r: Rect| {
+        if let Some(pos) = ev.is_primary_down() {
+          if panel.contains(pos) {
+            // Buttons in the dialog take their own presses; the rest of the panel absorbs.
+            return !crate::pointer::focus_target_at(pos);
+          }
+          if let Some(cb) = &on_dismiss {
+            cb.call();
+          }
+          return true;
+        }
+        matches!(
+          ev,
+          crate::PointerEvent::Up { .. }
+            | crate::PointerEvent::Scroll { .. }
+            | crate::PointerEvent::TouchUp { .. }
+        )
+      }),
+    );
+    focus_on_open(cx);
+    cx.register_semantics(
+      crate::accessibility::SemanticsData {
+        role: crate::accessibility::AccessibilityRole::Dialog,
+        live_region: crate::accessibility::LiveRegion::Assertive,
+        ..Default::default()
+      },
+      None,
+    );
+    cx.paint_children();
+  }
+}
+
+/// A Material 3 alert dialog: optional icon, title, content and actions on a [`Dialog`]
+/// (Flutter's `AlertDialog`). Content taller than the window scrolls.
+///
+/// ```ignore
+/// show_dialog(cx, true, |close| ui!(AlertDialog {
+///   title: Text { text: "Delete item?" },
+///   actions: [TextButton { on_pressed: move || close.call(), child: Text { text: "Cancel" } }],
+/// }));
+/// ```
 #[derive(Widget)]
 #[non_exhaustive]
 pub struct AlertDialog {
@@ -30,37 +239,32 @@ pub struct AlertDialog {
   /// Optional callback invoked when the scrim outside the dialog panel is clicked or Escape/Back is pressed.
   #[widget(optional)]
   pub on_dismiss: Option<Callback>,
-}
-
-#[derive(Default)]
-struct DialogScrimState {
-  region_id: Option<u64>,
-  ambient_dismiss: Option<Callback>,
+  /// Preferred width (see [`Dialog::width`]).
+  #[widget(optional)]
+  pub width: Option<f32>,
 }
 
 impl Element for AlertDialog {
-  fn attach(&self, cx: &crate::NodeCx) {
-    let state = cx.state::<DialogScrimState>();
-    state.borrow_mut().ambient_dismiss =
-      cx.context().try_read::<crate::overlay::ModalDismissHandler>().map(|h| h.0.clone());
-  }
-
-  fn children(&self) -> Vec<Widget> {
+  fn build(&self, _context: &crate::Context) -> Option<Widget> {
     let mut column = Vec::new();
+    // With an icon, the icon and title are centered (Material 3).
+    let centered = self.icon.is_some();
     if let Some(icon) = self.icon {
       column.push(styled(ui!(Center { child: Icon { icon } }), |t| {
         crate::TextStyle::default().with_color(t.color_scheme.secondary)
       }));
     }
     if let Some(title) = &self.title {
-      column.push(styled(title.clone(), |t| {
+      let title = styled(title.clone(), |t| {
         t.text_theme.headline_small.clone().with_color(t.color_scheme.on_surface)
-      }));
+      });
+      column.push(if centered { ui!(Center { child: title }) } else { title });
     }
     if let Some(content) = &self.content {
-      column.push(styled(content.clone(), |t| {
+      let content = styled(content.clone(), |t| {
         t.text_theme.body_medium.clone().with_color(t.color_scheme.on_surface_variant)
-      }));
+      });
+      column.push(ui!(Flexible { child: SingleChildScrollView { child: content } }));
     }
     if !self.actions.is_empty() {
       column.push(ui!(Row {
@@ -69,90 +273,18 @@ impl Element for AlertDialog {
         children: self.actions.clone()
       }));
     }
-    vec![ui!(Column {
+    let body = ui!(Column {
       spacing: 16.0,
       main_axis_size: MainAxisSize::Min,
       cross_axis_alignment: CrossAxisAlignment::Start,
       children: column,
-    })]
-  }
-
-  fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
-    let size = constraints.constrain(constraints.biggest());
-    let width = (size.width - 96.0).clamp(280.0, 560.0);
-    let padding = Padding::all(24.0);
-    let child = cx.layout_child(
-      0,
-      Constraints {
-        min_width: 0.0,
-        max_width: width - padding.horizontal(),
-        min_height: 0.0,
-        max_height: (size.height - 96.0).max(0.0),
-      },
-    );
-    let panel = Size::new(width, child.height + padding.vertical());
-    let at = Offset::new((size.width - panel.width) / 2.0, (size.height - panel.height) / 2.0);
-    cx.place_child(0, Offset::new(at.x + padding.left, at.y + padding.top));
-    size
-  }
-
-  fn paint(&self, cx: &mut PaintCx) {
-    let scheme = cx.theme().color_scheme;
-    let rect = cx.rect();
-    cx.renderer.fill_rect(rect, scheme.scrim.with_opacity(0.5), 0.0);
-    // Same geometry as `layout`: the child sits 24 px inside a centered panel.
-    let child = cx.child_rect(0);
-    let width = (rect.width - 96.0).clamp(280.0, 560.0);
-    let panel =
-      Rect::new(rect.center().x - width / 2.0, child.y - 24.0, width, child.height + 48.0);
-    draw_box(
-      &mut cx.renderer,
-      panel,
-      &BoxPaint {
-        color: scheme.surface,
-        border: Some(Border { color: scheme.outline_variant, width: 1.0 }),
-        radius: 8.0,
-        elevation: 3.0,
-      },
-    );
-    // Block pointer clicks behind the scrim and trap Tab focus inside the dialog.
-    let state = cx.state::<DialogScrimState>();
-    let (id, ambient_dismiss) = {
-      let mut st = state.borrow_mut();
-      let id = *st.region_id.get_or_insert_with(crate::pointer::alloc_region_id);
-      (id, st.ambient_dismiss.clone())
-    };
-    let on_dismiss = self.on_dismiss.clone().or(ambient_dismiss);
-    cx.register_pointer(
-      id,
-      std::rc::Rc::new(move |ev: &crate::PointerEvent, _r: Rect| {
-        if let Some(pos) = ev.is_primary_down() {
-          if !panel.contains(pos)
-            && let Some(cb) = &on_dismiss
-          {
-            cb.call();
-          }
-          return true;
-        }
-        matches!(
-          ev,
-          crate::PointerEvent::Up { .. }
-            | crate::PointerEvent::Scroll { .. }
-            | crate::PointerEvent::TouchUp { .. }
-        )
-      }),
-    );
-    cx.mark_modal_barrier();
-    focus_on_open(cx);
-    cx.register_semantics(
-      crate::accessibility::SemanticsData {
-        role: crate::accessibility::AccessibilityRole::Dialog,
-        live_region: crate::accessibility::LiveRegion::Assertive,
-        ..Default::default()
-      },
-      None,
-    );
-    cx.paint_children();
+    });
+    Some(match (&self.on_dismiss, self.width) {
+      (Some(cb), Some(w)) => ui!(Dialog { child: body, on_dismiss: cb.clone(), width: w }),
+      (Some(cb), None) => ui!(Dialog { child: body, on_dismiss: cb.clone() }),
+      (None, Some(w)) => ui!(Dialog { child: body, width: w }),
+      (None, None) => ui!(Dialog { child: body }),
+    })
   }
 }
 

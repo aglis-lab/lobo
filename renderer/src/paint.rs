@@ -38,6 +38,13 @@ impl Color {
   }
 
   /// Same color with alpha set to `opacity` (0.0..=1.0).
+  /// The color `t` (0..1) of the way from `self` to `to`.
+  pub fn lerp(self, to: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color::rgba(mix(self.r, to.r), mix(self.g, to.g), mix(self.b, to.b), mix(self.a, to.a))
+  }
+
   pub fn with_opacity(self, opacity: f32) -> Self {
     Color { a: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8, ..self }
   }

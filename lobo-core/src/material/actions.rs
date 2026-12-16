@@ -25,6 +25,53 @@ pub(crate) struct ButtonLook {
 
 type LookFn = Rc<dyn Fn(&ThemeData, bool) -> ButtonLook>;
 
+/// Overrides for a button's size and colors (Flutter's `ButtonStyle`). Fields left unset keep
+/// the button's own defaults, so `ButtonStyle { font_size: 12.0 }` changes only the label.
+///
+/// ```ignore
+/// ui!(FilledButton {
+///   child: Text { text: "Search" },
+///   style: ButtonStyle { padding: Padding::symmetric(10.0, 4.0), min_size: Size::ZERO, font_size: 12.0 },
+///   on_pressed: search,
+/// });
+/// ```
+#[derive(Widget, Clone, Copy, Debug, Default, PartialEq)]
+#[widget(optional)]
+pub struct ButtonStyle {
+  /// Space around the label (and icon).
+  pub padding: Option<Padding>,
+  /// The smallest size the button takes (default 64x38, icon buttons 38x38).
+  pub min_size: Option<Size>,
+  /// Label size in logical pixels (default: the theme's `label_large`).
+  pub font_size: Option<f32>,
+  /// Size of the leading icon, or of an `IconButton`'s icon.
+  pub icon_size: Option<f32>,
+  /// Corner radius.
+  pub radius: Option<f32>,
+  /// Fill while enabled.
+  pub background: Option<Color>,
+  /// Label and icon color while enabled.
+  pub foreground: Option<Color>,
+}
+
+impl ButtonStyle {
+  /// `look` with this style's colors on top, while enabled.
+  fn tint(&self, look: LookFn) -> LookFn {
+    let (bg, fg) = (self.background, self.foreground);
+    if bg.is_none() && fg.is_none() {
+      return look;
+    }
+    Rc::new(move |t: &ThemeData, enabled: bool| {
+      let mut l = look(t, enabled);
+      if enabled {
+        l.bg = bg.unwrap_or(l.bg);
+        l.fg = fg.unwrap_or(l.fg);
+      }
+      l
+    })
+  }
+}
+
 /// Internal: the focusable, pressable box every button is drawn with.
 pub(crate) struct ButtonBox {
   pub child: Widget,
@@ -34,6 +81,22 @@ pub(crate) struct ButtonBox {
   pub padding: Padding,
   pub min: Size,
   pub radius: f32,
+  /// Label size; `None` is the theme's `label_large`.
+  pub font_size: Option<f32>,
+}
+
+impl ButtonBox {
+  /// Applies `style`'s overrides to this box's defaults.
+  pub(crate) fn styled(mut self, style: Option<ButtonStyle>) -> ButtonBox {
+    if let Some(s) = style {
+      self.padding = s.padding.unwrap_or(self.padding);
+      self.min = s.min_size.unwrap_or(self.min);
+      self.radius = s.radius.unwrap_or(self.radius);
+      self.font_size = s.font_size.or(self.font_size);
+      self.look = s.tint(self.look);
+    }
+    self
+  }
 }
 
 impl ButtonBox {
@@ -51,7 +114,11 @@ impl Element for ButtonBox {
 
   fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
     let look = (self.look)(cx.theme(), self.on_pressed.is_some());
-    cx.set_child_style(cx.theme().text_theme.label_large.clone().with_color(look.fg));
+    let mut style = cx.theme().text_theme.label_large.clone().with_color(look.fg);
+    if let Some(size) = self.font_size {
+      style.size = size;
+    }
+    cx.set_child_style(style);
     let inner = constraints.deflate(self.padding).loosen();
     let child = cx.layout_child(0, inner);
     let size = constraints.constrain(Size::new(
@@ -179,7 +246,9 @@ fn common_button(
   child: Widget,
   icon: Option<IconData>,
   on_pressed: Option<Callback>,
+  style: Option<ButtonStyle>,
 ) -> Widget {
+  let icon_size = style.and_then(|s| s.icon_size).unwrap_or(18.0);
   let (padding, content) = match icon {
     Some(icon) => {
       let left = if kind == ButtonKind::Text { 12.0 } else { 16.0 };
@@ -187,20 +256,24 @@ fn common_button(
       let row = ui!(Row {
         spacing: 8.0,
         main_axis_size: MainAxisSize::Min,
-        children: [Icon { icon, size: 18.0 }, child],
+        children: [Icon { icon, size: icon_size }, child],
       });
       (Padding { left, right, top: 0.0, bottom: 0.0 }, row)
     }
     None => (Padding::symmetric(if kind == ButtonKind::Text { 12.0 } else { 24.0 }, 0.0), child),
   };
-  ButtonBox::into_widget(ButtonBox {
-    child: content,
-    on_pressed,
-    look: button_look(kind),
-    padding,
-    min: Size::new(64.0, 38.0),
-    radius: 6.0,
-  })
+  ButtonBox::into_widget(
+    ButtonBox {
+      child: content,
+      on_pressed,
+      look: button_look(kind),
+      padding,
+      min: Size::new(64.0, 38.0),
+      radius: 6.0,
+      font_size: None,
+    }
+    .styled(style),
+  )
 }
 
 /// Turns a label string into a `Text`; used by widgets whose label is a `String`.
@@ -222,6 +295,9 @@ pub struct ElevatedButton {
   /// Leading icon (Flutter's `ElevatedButton.icon`).
   #[widget(optional)]
   pub icon: Option<IconData>,
+  /// Size and color overrides.
+  #[widget(optional)]
+  pub style: Option<ButtonStyle>,
 }
 
 impl Element for ElevatedButton {
@@ -231,6 +307,7 @@ impl Element for ElevatedButton {
       self.child.clone(),
       self.icon,
       self.on_pressed.clone(),
+      self.style,
     ))
   }
 }
@@ -246,12 +323,15 @@ pub struct FilledButton {
   pub icon: Option<IconData>,
   #[widget(optional)]
   pub tonal: bool,
+  /// Size and color overrides.
+  #[widget(optional)]
+  pub style: Option<ButtonStyle>,
 }
 
 impl Element for FilledButton {
   fn build(&self, _: &crate::Context) -> Option<Widget> {
     let kind = if self.tonal { ButtonKind::Tonal } else { ButtonKind::Filled };
-    Some(common_button(kind, self.child.clone(), self.icon, self.on_pressed.clone()))
+    Some(common_button(kind, self.child.clone(), self.icon, self.on_pressed.clone(), self.style))
   }
 }
 
@@ -264,6 +344,9 @@ pub struct OutlinedButton {
   pub on_pressed: Option<Callback>,
   #[widget(optional)]
   pub icon: Option<IconData>,
+  /// Size and color overrides.
+  #[widget(optional)]
+  pub style: Option<ButtonStyle>,
 }
 
 impl Element for OutlinedButton {
@@ -273,6 +356,7 @@ impl Element for OutlinedButton {
       self.child.clone(),
       self.icon,
       self.on_pressed.clone(),
+      self.style,
     ))
   }
 }
@@ -286,11 +370,20 @@ pub struct TextButton {
   pub on_pressed: Option<Callback>,
   #[widget(optional)]
   pub icon: Option<IconData>,
+  /// Size and color overrides.
+  #[widget(optional)]
+  pub style: Option<ButtonStyle>,
 }
 
 impl Element for TextButton {
   fn build(&self, _: &crate::Context) -> Option<Widget> {
-    Some(common_button(ButtonKind::Text, self.child.clone(), self.icon, self.on_pressed.clone()))
+    Some(common_button(
+      ButtonKind::Text,
+      self.child.clone(),
+      self.icon,
+      self.on_pressed.clone(),
+      self.style,
+    ))
   }
 }
 
@@ -319,6 +412,9 @@ pub struct IconButton {
   /// Overrides the icon color (standard variant).
   #[widget(optional)]
   pub color: Option<Color>,
+  /// Size and color overrides; `icon_size` sets the icon (default 24).
+  #[widget(optional)]
+  pub style: Option<ButtonStyle>,
 }
 
 impl Element for IconButton {
@@ -358,14 +454,19 @@ impl Element for IconButton {
         },
       }
     });
-    Some(ButtonBox::into_widget(ButtonBox {
-      child: ui!(Icon { icon: self.icon }),
-      on_pressed: self.on_pressed.clone(),
-      look,
-      padding: Padding::all(8.0),
-      min: Size::new(38.0, 38.0),
-      radius: 6.0,
-    }))
+    let size = self.style.and_then(|s| s.icon_size).unwrap_or(0.0);
+    Some(ButtonBox::into_widget(
+      ButtonBox {
+        child: ui!(Icon { icon: self.icon, size }),
+        on_pressed: self.on_pressed.clone(),
+        look,
+        padding: Padding::all(8.0),
+        min: Size::new(38.0, 38.0),
+        radius: 6.0,
+        font_size: None,
+      }
+      .styled(self.style),
+    ))
   }
 }
 
@@ -436,6 +537,7 @@ impl Element for FloatingActionButton {
       padding,
       min,
       radius,
+      font_size: None,
     }))
   }
 }
@@ -538,6 +640,7 @@ impl Element for SegmentedButton {
           padding: Padding::symmetric(12.0, 0.0),
           min: Size::new(48.0, 40.0),
           radius: 0.0,
+          font_size: None,
         })
       })
       .collect()

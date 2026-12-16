@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::{Signal, Size, Slot};
+use crate::{Axis, Signal, Size, Slot};
 
 use crate::dock::registry::{DefaultLocation, PanelDef, PanelRegistry};
 use crate::dock::tree::{
@@ -142,6 +142,37 @@ impl DockController {
       l.insert(id.clone(), target)
     });
     id
+  }
+
+  /// Shows `panel`. A closed panel goes back where the default (first) preset has it: into
+  /// its preset tab group if one of those panels is open, else beside the nearest open
+  /// panel of the preset, on the same side and at the preset's size. Without a preset, or
+  /// with none of its neighbours open, this is [`open`](Self::open).
+  pub fn restore(&self, panel: impl Into<PanelId>) -> PanelId {
+    let id = panel.into();
+    if self.0.layout.peek().find(&id).is_some() {
+      self.activate(&id);
+      return id;
+    }
+    let preset = self.0.presets.borrow().first().map(|(_, l)| l.clone());
+    let placed = preset.is_some_and(|preset| {
+      self.change(|l| match preset_target(&preset, l, &id) {
+        Some((target, size)) => {
+          let beside = match target {
+            DropTarget::Split { node, .. } => Some(node),
+            _ => None,
+          };
+          let before = beside.and_then(|n| l.areas.values().find_map(|t| parent_of(&t.root, n)));
+          let ok = l.insert(id.clone(), target);
+          if ok && let (Some(n), Some(sizes)) = (beside, size) {
+            fix_sizes(l, &id, n, before, sizes);
+          }
+          ok
+        }
+        None => false,
+      })
+    });
+    if placed { id } else { self.open(id) }
   }
 
   /// Opens a new instance of `kind` (the lowest free number, e.g. `inspector#2`). A kind
@@ -361,5 +392,121 @@ fn center_group(node: &DockNode) -> Option<NodeId> {
       center_group(&children[i])
     }
     DockNode::Empty => None,
+  }
+}
+
+/// Where `restore` puts `panel` in `layout`, from where `preset` has it; and, when it goes
+/// beside a neighbour, the sizes the preset gives the two.
+fn preset_target(
+  preset: &DockLayout,
+  layout: &DockLayout,
+  panel: &PanelId,
+) -> Option<(DropTarget, Option<(ChildSize, ChildSize)>)> {
+  let open = |p: &PanelId| layout.find(p);
+  let (path, group) = preset.areas.values().find_map(|t| path_to(&t.root, panel))?;
+  // Its preset tab group, if one of those is open.
+  if let DockNode::Tabs { panels, .. } = group
+    && let Some(loc) = panels.iter().find_map(open)
+  {
+    return Some((DropTarget::Tab { node: loc.node, index: None }, None));
+  }
+  // Else the nearest open neighbour, innermost split first.
+  for (split, i) in path.iter().rev() {
+    let DockNode::Split { axis, children, sizes, .. } = split else { continue };
+    for d in 1..children.len() {
+      for (j, after) in [(i + d, true), (i.wrapping_sub(d), false)] {
+        let Some(child) = children.get(j) else { continue };
+        let mut panels = Vec::new();
+        child.collect_panels(&mut panels);
+        // The panel of that neighbour nearest to ours.
+        let near = if after {
+          panels.iter().find_map(|p| open(p))
+        } else {
+          panels.iter().rev().find_map(|p| open(p))
+        };
+        if let Some(loc) = near {
+          let side = match (axis, after) {
+            (Axis::Horizontal, true) => Side::Left,
+            (Axis::Horizontal, false) => Side::Right,
+            (Axis::Vertical, true) => Side::Top,
+            (Axis::Vertical, false) => Side::Bottom,
+          };
+          return Some((DropTarget::Split { node: loc.node, side }, Some((sizes[*i], sizes[j]))));
+        }
+      }
+    }
+  }
+  None
+}
+
+/// The splits (with the child index taken) from `node` down to the tab group holding
+/// `panel`, and that group.
+fn path_to<'a>(
+  node: &'a DockNode,
+  panel: &PanelId,
+) -> Option<(Vec<(&'a DockNode, usize)>, &'a DockNode)> {
+  match node {
+    DockNode::Tabs { panels, .. } => panels.contains(panel).then(|| (Vec::new(), node)),
+    DockNode::Split { children, .. } => children.iter().enumerate().find_map(|(i, c)| {
+      let (mut path, group) = path_to(c, panel)?;
+      path.insert(0, (node, i));
+      Some((path, group))
+    }),
+    DockNode::Empty => None,
+  }
+}
+
+/// Where `node` sits: its parent split's id, its index there, and its size.
+fn parent_of(root: &DockNode, node: NodeId) -> Option<(NodeId, usize, ChildSize)> {
+  let DockNode::Split { id, children, sizes, .. } = root else { return None };
+  if let Some(i) = children.iter().position(|c| c.id() == Some(node)) {
+    return Some((*id, i, sizes[i]));
+  }
+  children.iter().find_map(|c| parent_of(c, node))
+}
+
+fn sizes_of(
+  root: &mut DockNode,
+  split: NodeId,
+) -> Option<(&mut Vec<DockNode>, &mut Vec<ChildSize>)> {
+  let DockNode::Split { id, children, sizes, .. } = root else { return None };
+  if *id == split {
+    return Some((children, sizes));
+  }
+  children.iter_mut().find_map(|c| sizes_of(c, split))
+}
+
+/// After `panel` was inserted beside `neighbor` (whose place was `before`): gives the
+/// panel's group its preset size, and the neighbour its own size back if it was halved in
+/// the split it was already in, or its preset size in a new split made for the two.
+fn fix_sizes(
+  layout: &mut DockLayout,
+  panel: &PanelId,
+  neighbor: NodeId,
+  before: Option<(NodeId, usize, ChildSize)>,
+  (size, neighbor_size): (ChildSize, ChildSize),
+) {
+  let Some(group) = layout.find(panel).map(|l| l.node) else { return };
+  for tree in layout.areas.values_mut() {
+    let Some((split, _, _)) = parent_of(&tree.root, group) else { continue };
+    let Some((children, sizes)) = sizes_of(&mut tree.root, split) else { return };
+    let (Some(k), Some(n)) = (
+      children.iter().position(|c| c.id() == Some(group)),
+      children.iter().position(|c| c.id() == Some(neighbor)),
+    ) else {
+      return;
+    };
+    sizes[k] = size;
+    sizes[n] = match before {
+      // Same split as before: it was halved; give it its size back.
+      Some((old_split, _, old)) if old_split == split => old,
+      // A new two-way split took the neighbour's place.
+      _ => neighbor_size,
+    };
+    if !sizes.iter().any(|s| matches!(s, ChildSize::Fraction(_))) {
+      // Something must grow with the area.
+      sizes[n] = ChildSize::Fraction(1.0);
+    }
+    return;
   }
 }

@@ -66,6 +66,11 @@ impl Element for Text {
     let line_height = cx.renderer.measure_text("", &paint).height;
     // Re-wrapping at the laid-out width gives the same lines as layout did.
     let lines = self.lines(rect.width + 0.5, &paint, &|s, p| cx.renderer.measure_text(s, p));
+    let truncated = self.max_lines > 0
+      && lines.len() == self.max_lines
+      && lines.last().is_some_and(|l| l.ends_with('…'))
+      && !self.text.ends_with('…');
+    crate::text_selection::paint_text(cx, &self.text, &lines, truncated, &paint, line_height);
     for (i, line) in lines.iter().enumerate() {
       cx.renderer.draw_text(Offset::new(rect.x, rect.y + i as f32 * line_height), line, &paint);
     }
@@ -164,6 +169,16 @@ impl std::fmt::Display for Padding {
   }
 }
 
+/// A linear gradient background for [`Container`]: `from` to `to`, left to right, or top
+/// to bottom when `vertical`.
+#[derive(Widget, Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+  pub from: Color,
+  pub to: Color,
+  #[widget(optional)]
+  pub vertical: bool,
+}
+
 /// A box: optional size, padding, margin, background, border and alignment.
 ///
 /// Sizes to its child plus padding; with no child it fills the available space
@@ -182,6 +197,15 @@ pub struct Container {
   pub border: Option<Border>,
   #[widget(optional)]
   pub radius: f32,
+  /// Background gradient, painted instead of `color`.
+  #[widget(optional)]
+  pub gradient: Option<Gradient>,
+  /// A soft shadow under the box; larger is higher. 0 draws none.
+  #[widget(optional)]
+  pub elevation: f32,
+  /// The shadow's color (default black); a tint of the box's color glows instead.
+  #[widget(optional)]
+  pub shadow_color: Option<Color>,
   #[widget(optional)]
   pub width: Option<f32>,
   #[widget(optional)]
@@ -241,8 +265,17 @@ impl Element for Container {
   fn paint(&self, cx: &mut PaintCx) {
     let m = self.margin;
     let rect = cx.rect().deflate(m.left, m.top, m.right, m.bottom);
+    let shadow = self.shadow_color.unwrap_or(Color::BLACK);
+    crate::render::draw_soft_shadow(&mut cx.renderer, rect, self.radius, self.elevation, shadow);
+    if let Some(g) = self.gradient {
+      crate::render::fill_gradient(&mut cx.renderer, rect, g.from, g.to, self.radius, g.vertical);
+    }
     let paint = BoxPaint {
-      color: self.color.unwrap_or(Color::TRANSPARENT),
+      color: if self.gradient.is_some() {
+        Color::TRANSPARENT
+      } else {
+        self.color.unwrap_or(Color::TRANSPARENT)
+      },
       border: self.border,
       radius: self.radius,
       elevation: 0.0,

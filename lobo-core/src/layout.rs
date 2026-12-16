@@ -270,7 +270,7 @@ pub struct PaintCx<'a> {
   pub(crate) interaction: InteractionState,
   /// Active ancestor clip rectangle in canvas coordinates (clips pointer/focus hit-testing).
   pub(crate) clip: Option<Rect>,
-  pub(crate) paint_dirty: &'a Cell<bool>,
+  pub(crate) paint_dirty: &'a Rc<Cell<bool>>,
   pub(crate) state: &'a RefCell<Option<Rc<dyn Any>>>,
   pub(crate) backend: &'a dyn Renderer,
   pub(crate) scene: &'a mut Scene,
@@ -469,6 +469,34 @@ impl PaintCx<'_> {
     self.register_region(id, rect, None, handler);
   }
 
+  /// Like `register_pointer`, with a role in drag selection (see `pointer::DragRole`).
+  pub(crate) fn register_pointer_role(
+    &mut self,
+    id: u64,
+    role: pointer::DragRole,
+    handler: PointerCallback,
+  ) {
+    let hit = self.clip.map_or(self.rect, |c| self.rect.intersect(&c));
+    if hit.is_empty() {
+      return;
+    }
+    let region = PointerRegion { id, rect: hit, handler, cursor: None, role };
+    pointer::register_region(region.clone());
+    self.events.push(WalkEvent::Pointer(region));
+  }
+
+  /// Runs `hook` now and again on every frame that replays this widget's cached paint,
+  /// at the same point of the walk (after what this widget registered before it).
+  pub(crate) fn on_walk(&mut self, hook: Rc<dyn Fn()>) {
+    hook();
+    self.events.push(WalkEvent::Hook(hook));
+  }
+
+  /// A handle that repaints this widget later (e.g. when a selection over it changes).
+  pub(crate) fn repaint_handle(&self) -> crate::tree::Repaint {
+    crate::tree::Repaint::new(self.paint_dirty.clone())
+  }
+
   /// Listens to pointer events over `rect` (clipped like the widget), above everything
   /// painted so far, like a [`PointerListener`](crate::PointerListener) there: `handler`
   /// gets the event and `rect` and returns whether it handled it (a handled primary press
@@ -497,7 +525,7 @@ impl PaintCx<'_> {
     if hit.is_empty() {
       return;
     }
-    let region = PointerRegion { id, rect: hit, handler, cursor };
+    let region = PointerRegion { id, rect: hit, handler, cursor, role: pointer::DragRole::None };
     pointer::register_region(region.clone());
     self.events.push(WalkEvent::Pointer(region));
   }
@@ -603,6 +631,8 @@ pub mod focus {
       let mut s = s.borrow_mut();
       s.modal_floor = s.entries.len();
     });
+    // Presses, too, reach only what is painted from here on.
+    crate::pointer::mark_modal_floor();
   }
 
   fn active_range(entries_len: usize, modal_floor: usize) -> (usize, usize) {

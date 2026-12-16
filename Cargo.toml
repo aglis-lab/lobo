@@ -26,7 +26,7 @@ cpu = [
   "dep:objc2-quartz-core",
 ]
 # Runs the window on `lobo-renderer-gpu` (wgpu), falling back to `cpu` if both are enabled.
-gpu = ["dep:lobo-renderer-gpu", "dep:winit"]
+gpu = ["dep:lobo-renderer-gpu", "dep:winit", "dep:objc2"]
 # Standalone Android GameActivity entrypoint (`android_main`).
 android = ["dep:android-activity", "winit/android-game-activity"]
 

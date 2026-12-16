@@ -44,6 +44,10 @@ enum SurfaceInitKind {
     logical_width: f32,
     logical_height: f32,
     scale: f32,
+    /// The GPU renderer, built on the main thread: on macOS winit only hands out the
+    /// window handle (which wgpu needs for its surface) there.
+    #[cfg(feature = "gpu")]
+    gpu: Result<lobo_renderer_gpu::GpuRenderer, String>,
     #[cfg(all(feature = "cpu", target_os = "macos"))]
     mac_presenter: Option<MacPresenter>,
   },
@@ -53,20 +57,38 @@ enum SurfaceInitKind {
 }
 
 impl SurfaceInit {
-  /// Builds a window surface init on the main thread (attaching macOS `CALayer` if needed).
+  /// Builds a window surface init on the main thread: the GPU renderer when the `gpu`
+  /// feature is on, else (or when that fails) the macOS `CALayer` presenter for the CPU path.
   pub(crate) fn for_window(
     window: Arc<winit::window::Window>,
     logical_width: f32,
     logical_height: f32,
     scale: f32,
   ) -> Result<Self, String> {
+    #[cfg(feature = "gpu")]
+    let gpu = lobo_renderer_gpu::GpuRenderer::for_window(
+      window.clone(),
+      logical_width,
+      logical_height,
+      scale,
+    )
+    .map_err(|e| e.to_string());
+    // The presenter replaces the view's layer, so attach it only when the GPU did not take it.
     #[cfg(all(feature = "cpu", target_os = "macos"))]
-    let mac_presenter = Some(MacPresenter::new(&window)?);
+    let mac_presenter = {
+      #[cfg(feature = "gpu")]
+      let need = gpu.is_err();
+      #[cfg(not(feature = "gpu"))]
+      let need = true;
+      if need { Some(MacPresenter::new(&window)?) } else { None }
+    };
     Ok(SurfaceInit(SurfaceInitKind::Window {
       window,
       logical_width,
       logical_height,
       scale,
+      #[cfg(feature = "gpu")]
+      gpu,
       #[cfg(all(feature = "cpu", target_os = "macos"))]
       mac_presenter,
     }))
@@ -115,6 +137,12 @@ pub struct RenderThread {
   #[cfg(all(feature = "cpu", not(target_os = "macos")))]
   cpu_blit: Arc<Mutex<Option<CpuBlitBuffer>>>,
   join: Option<JoinHandle<()>>,
+  /// The host's own handle on the window, released only after the render thread has been
+  /// joined. On macOS the last `winit::Window` must be dropped on the main thread (winit
+  /// does it with a synchronous dispatch to it); if the render thread held the last one, it
+  /// would wait for the main thread, which is waiting in `join`, and the app would hang on
+  /// quit.
+  window: Option<Arc<winit::window::Window>>,
 }
 
 impl RenderThread {
@@ -124,6 +152,11 @@ impl RenderThread {
     init: SurfaceInit,
     notify_host: RenderNotify,
   ) -> Result<Self, Box<dyn std::error::Error>> {
+    let window = match &init.0 {
+      SurfaceInitKind::Window { window, .. } => Some(Arc::clone(window)),
+      #[cfg(feature = "cpu")]
+      SurfaceInitKind::HeadlessCpu { .. } => None,
+    };
     let shared = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
     let timings = Arc::new(Mutex::new(RenderTimings::default()));
     #[cfg(all(feature = "cpu", not(target_os = "macos")))]
@@ -322,6 +355,7 @@ impl RenderThread {
         #[cfg(all(feature = "cpu", not(target_os = "macos")))]
         cpu_blit,
         join: Some(join),
+        window,
       }),
       Err(err) => {
         let _ = join.join();
@@ -437,6 +471,8 @@ impl Drop for RenderThread {
     if let Some(join) = self.join.take() {
       let _ = join.join();
     }
+    // Now the render thread has dropped its handles: this one is the last, on this thread.
+    drop(self.window.take());
   }
 }
 
@@ -483,17 +519,18 @@ impl RenderBackend {
         logical_width,
         logical_height,
         scale,
+        #[cfg(feature = "gpu")]
+        gpu,
         #[cfg(all(feature = "cpu", target_os = "macos"))]
         mac_presenter,
       } => {
         #[cfg(feature = "gpu")]
         {
-          match lobo_renderer_gpu::GpuRenderer::for_window(
-            window.clone(),
-            logical_width,
-            logical_height,
-            scale,
-          ) {
+          let _ = window;
+          // Without `cpu` there is no fallback that needs the size.
+          #[cfg(not(feature = "cpu"))]
+          let _ = (logical_width, logical_height, scale);
+          match gpu {
             Ok(renderer) => {
               #[cfg(debug_assertions)]
               let perf_renderer =

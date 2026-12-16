@@ -7,8 +7,8 @@ use std::rc::Rc;
 use crate::layout::{Constraints, LayoutCx, PaintCx};
 use crate::material::common::{ValueChanged, control, control_no_activate, disabled_fg};
 use crate::render::{
-  Offset, Rect, Renderer, Size, TextPaint, ToggleColors, TrackColors, draw_checkbox, draw_focus,
-  draw_radio, draw_slider, draw_switch_at,
+  Offset, Rect, Renderer, Size, TextPaint, ToggleColors, TrackColors, draw_checkbox_sized,
+  draw_focus, draw_radio, draw_slider, draw_switch_at,
 };
 use crate::theme::ThemeData;
 use crate::{Element, EventKey, KeyHandler, ListTile, Widget, keys, ui};
@@ -53,9 +53,17 @@ pub struct Checkbox {
   pub tri_value: Option<Option<bool>>,
   #[widget(optional)]
   pub on_tri_changed: Option<ValueChanged<Option<bool>>>,
+  /// Side of the box in px (default 16, inside a 40 px touch target). When set, the control
+  /// is just the box plus 4 px, for dense lists.
+  #[widget(optional)]
+  pub size: Option<f32>,
 }
 
 impl Checkbox {
+  fn side(&self) -> f32 {
+    self.size.unwrap_or(16.0)
+  }
+
   fn is_enabled(&self) -> bool {
     self.on_changed.is_some() || self.on_tri_changed.is_some()
   }
@@ -106,23 +114,26 @@ impl Element for Checkbox {
 
 impl Element for CheckboxBody {
   fn layout(&self, _cx: &mut LayoutCx, constraints: Constraints) -> Size {
-    constraints.constrain(Size::new(40.0, 40.0))
+    let s = self.size.map_or(40.0, |s| s + 4.0);
+    constraints.constrain(Size::new(s, s))
   }
 
   fn paint(&self, cx: &mut PaintCx) {
     let colors = toggle_colors(cx.theme(), self.is_enabled());
     let rect = cx.rect();
+    let side = self.side();
     match self.effective_state() {
-      Some(checked) => draw_checkbox(&mut cx.renderer, rect, checked, &colors),
+      Some(checked) => draw_checkbox_sized(&mut cx.renderer, rect, side, checked, &colors),
       None => {
         // Indeterminate: filled primary box with horizontal dash.
-        let box_rect = rect.center_rect(Size::new(18.0, 18.0));
-        cx.renderer.fill_rect(box_rect, colors.active, 2.0);
+        let k = side / 16.0;
+        let box_rect = rect.center_rect(Size::new(side + 2.0 * k, side + 2.0 * k));
+        cx.renderer.fill_rect(box_rect, colors.active, 2.0 * k);
         cx.renderer.draw_line(
-          Offset::new(box_rect.x + 4.0, box_rect.center().y),
-          Offset::new(box_rect.right() - 4.0, box_rect.center().y),
+          Offset::new(box_rect.x + 4.0 * k, box_rect.center().y),
+          Offset::new(box_rect.right() - 4.0 * k, box_rect.center().y),
           colors.on_active,
-          2.0,
+          2.0 * k,
         );
       }
     }

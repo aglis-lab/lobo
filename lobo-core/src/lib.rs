@@ -17,6 +17,7 @@ mod image;
 pub mod layout;
 pub mod material;
 mod media_query;
+mod native_menu;
 mod navigator;
 mod overlay;
 mod perf;
@@ -29,12 +30,14 @@ mod signal;
 mod taffy_layout;
 mod task;
 mod text_edit;
+mod text_selection;
 mod theme;
 mod tree;
 mod virtual_list;
 mod widget;
 mod widgets_extra;
 mod window;
+mod window_chrome;
 pub mod worker;
 
 // Re-exported so `#[derive(Model)]` output can name them without an extra dependency.
@@ -68,6 +71,10 @@ pub use media_query::{
   MediaQuery, MediaQueryData, SafeArea, host_media_query, peek_host_media_query,
   set_host_media_query,
 };
+pub use native_menu::{
+  WindowMenuItem, has_window_menu, select_window_menu_item, set_window_menu,
+  set_window_menu_hosted, take_window_menu,
+};
 pub use navigator::{Hero, Navigator, NavigatorController, Route, RouteBuilder};
 pub use overlay::{
   ModalBarrier, Overlay, OverlayController, OverlayEntry, OverlayHandle, ScaffoldMessenger,
@@ -88,6 +95,7 @@ pub use text_edit::{
   ImeEvent, ImeRequest, TextEditState, TextInputType, TextSelection, current_ime_request,
   dispatch_ime,
 };
+pub use text_selection::SelectionArea;
 pub use theme::*;
 pub use tree::*;
 pub use virtual_list::{GridView, ListViewBuilder};
@@ -99,4 +107,9 @@ pub use widgets_extra::{
 pub use window::{
   SecondaryWindow, WindowRequest, multi_window_supported, set_multi_window_supported,
   window_origin, window_requests,
+};
+pub use window_chrome::{
+  TitleBarInsets, TitleBarStyle, WindowAction, WindowTitleBar, current_title_bar_style,
+  set_title_bar_hosted, set_window_fullscreen, start_window_drag, take_window_action,
+  title_bar_insets, toggle_window_zoom,
 };

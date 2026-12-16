@@ -16,6 +16,80 @@ pub fn draw_shadow(r: &mut dyn Renderer, rect: Rect, radius: f32, elevation: f32
   r.fill_rect(shadow, Color::BLACK.with_opacity(0.06), radius + spread * 0.25);
 }
 
+/// A soft, layered shadow (several blurred-looking rings that fade out), darker and
+/// wider with `elevation`; `color` is usually black or a tint of the box's color.
+pub fn draw_soft_shadow(
+  r: &mut dyn Renderer,
+  rect: Rect,
+  radius: f32,
+  elevation: f32,
+  color: Color,
+) {
+  if elevation <= 0.0 {
+    return;
+  }
+  const LAYERS: usize = 5;
+  let reach = elevation.min(24.0);
+  let base = (color.a as f32 / 255.0) * 0.07;
+  for i in (0..LAYERS).rev() {
+    let f = (i + 1) as f32 / LAYERS as f32;
+    let grow = reach * f * 0.8;
+    let shadow =
+      Rect::new(rect.x, rect.y + reach * f * 0.45, rect.width, rect.height).inflate(grow);
+    r.fill_rect(shadow, color.with_opacity(base * (1.2 - f)), radius + grow);
+  }
+}
+
+/// Fills `rect` with a linear gradient from `from` to `to` (left to right, or top to
+/// bottom when `vertical`), with rounded corners of `radius`.
+pub fn fill_gradient(
+  r: &mut dyn Renderer,
+  rect: Rect,
+  from: Color,
+  to: Color,
+  radius: f32,
+  vertical: bool,
+) {
+  if rect.width <= 0.0 || rect.height <= 0.0 {
+    return;
+  }
+  if from == to {
+    r.fill_rect(rect, from, radius);
+    return;
+  }
+  let len = if vertical { rect.height } else { rect.width };
+  let radius = radius.min(rect.width / 2.0).min(rect.height / 2.0);
+  // The rounded ends in their end colors, then bands in between.
+  let cap = (radius * 2.0).min(len / 2.0);
+  let (head, tail) = if vertical {
+    (
+      Rect::new(rect.x, rect.y, rect.width, cap),
+      Rect::new(rect.x, rect.bottom() - cap, rect.width, cap),
+    )
+  } else {
+    (
+      Rect::new(rect.x, rect.y, cap, rect.height),
+      Rect::new(rect.right() - cap, rect.y, cap, rect.height),
+    )
+  };
+  r.fill_rect(head, from, radius);
+  r.fill_rect(tail, to, radius);
+  let inner = (len - 2.0 * radius).max(0.0);
+  let steps = ((inner / 3.0).ceil() as usize).clamp(1, 96);
+  let step = inner / steps as f32;
+  for i in 0..steps {
+    let a = radius + i as f32 * step;
+    let c = from.lerp(to, (a + step / 2.0) / len);
+    // Overlap by half a pixel so bands leave no seams.
+    let band = if vertical {
+      Rect::new(rect.x, rect.y + a, rect.width, step + 0.5)
+    } else {
+      Rect::new(rect.x + a, rect.y, step + 0.5, rect.height)
+    };
+    r.fill_rect(band, c, 0.0);
+  }
+}
+
 /// A Material surface: shadow, fill, then outline.
 pub fn draw_box(r: &mut dyn Renderer, rect: Rect, paint: &BoxPaint) {
   draw_shadow(r, rect, paint.radius, paint.elevation);
@@ -52,24 +126,36 @@ pub fn draw_icon(r: &mut dyn Renderer, rect: Rect, icon: IconData, color: Color)
 
 /// Checkbox centered in `rect` (shadcn/ui 16 px rounded-sm box).
 pub fn draw_checkbox(r: &mut dyn Renderer, rect: Rect, checked: bool, colors: &ToggleColors) {
-  let b = rect.center_rect(Size::new(16.0, 16.0));
+  draw_checkbox_sized(r, rect, 16.0, checked, colors);
+}
+
+/// [`draw_checkbox`] with a `side` px box; the mark and corners scale with it.
+pub fn draw_checkbox_sized(
+  r: &mut dyn Renderer,
+  rect: Rect,
+  side: f32,
+  checked: bool,
+  colors: &ToggleColors,
+) {
+  let k = side / 16.0;
+  let b = rect.center_rect(Size::new(side, side));
   if checked {
-    r.fill_rect(b, colors.active, 4.0);
+    r.fill_rect(b, colors.active, 4.0 * k);
     let c = b.center();
     r.draw_line(
-      Offset::new(b.x + 3.5, c.y + 0.5),
-      Offset::new(c.x - 1.0, b.bottom() - 4.0),
+      Offset::new(b.x + 3.5 * k, c.y + 0.5 * k),
+      Offset::new(c.x - 1.0 * k, b.bottom() - 4.0 * k),
       colors.on_active,
-      1.75,
+      1.75 * k.max(0.75),
     );
     r.draw_line(
-      Offset::new(c.x - 1.0, b.bottom() - 4.0),
-      Offset::new(b.right() - 3.5, b.y + 4.5),
+      Offset::new(c.x - 1.0 * k, b.bottom() - 4.0 * k),
+      Offset::new(b.right() - 3.5 * k, b.y + 4.5 * k),
       colors.on_active,
-      1.75,
+      1.75 * k.max(0.75),
     );
   } else {
-    r.stroke_rect(b, Border { color: colors.active, width: 1.5 }, 4.0);
+    r.stroke_rect(b, Border { color: colors.active, width: 1.5 }, 4.0 * k);
   }
 }
 

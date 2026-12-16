@@ -30,6 +30,10 @@ pub struct MenuAnchor {
   pub open: bool,
   #[widget(optional)]
   pub on_dismiss: Option<Callback>,
+  /// Lines the popup's right edge up with the anchor's, for an anchor at the right of the
+  /// window (the default lines up the left edges).
+  #[widget(optional)]
+  pub align_end: bool,
 }
 
 impl Element for MenuAnchor {
@@ -63,8 +67,9 @@ impl Element for MenuAnchor {
   fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
     let anchor = cx.layout_child(0, constraints);
     if cx.child_count() > 1 {
-      cx.layout_child(1, Constraints::loose(Size::new(280.0, f32::INFINITY)));
-      cx.place_child(1, Offset::new(0.0, anchor.height + 4.0));
+      let menu = cx.layout_child(1, Constraints::loose(Size::new(280.0, f32::INFINITY)));
+      let x = if self.align_end { anchor.width - menu.width } else { 0.0 };
+      cx.place_child(1, Offset::new(x, anchor.height + 4.0));
     }
     anchor
   }
@@ -131,6 +136,7 @@ impl Element for MenuPanel {
       let screen = Rect::new(0.0, 0.0, 100_000.0, 100_000.0);
       let region = crate::pointer::PointerRegion {
         cursor: None,
+        role: crate::pointer::DragRole::None,
         id,
         rect: screen,
         handler: Rc::new(move |ev: &PointerEvent, _| {

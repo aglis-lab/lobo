@@ -16,6 +16,8 @@ pub mod clipboard;
 pub mod desktop_a11y;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
+#[cfg(all(target_os = "macos", any(feature = "cpu", feature = "gpu")))]
+mod mac_menu;
 #[cfg(all(feature = "cpu", target_os = "macos"))]
 mod present;
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "cpu", feature = "gpu")))]
@@ -148,6 +150,38 @@ pub fn run_app(widget: Widget) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(target_arch = "wasm32")]
 pub fn run_app(widget: Widget) -> Result<(), wasm_bindgen::JsValue> {
   web::run_web(widget)
+}
+
+/// Like [`render_png`], but `interact` runs between the first frame and the picture: it
+/// may dispatch pointer and key events and call the `frame` it gets to present the result
+/// (e.g. a press, then a drag). For screenshots of interactive states in tests.
+#[cfg(feature = "embedded-cpu")]
+pub fn render_png_with(
+  widget: Widget,
+  width: u16,
+  height: u16,
+  interact: impl FnOnce(&mut dyn FnMut()),
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+  use lobo_renderer_cpu::PixmapRenderer;
+
+  let mut renderer = PixmapRenderer::new(width, height);
+  let mut scene = Scene::new();
+  let mut perf = PerfLayer::new();
+  let root = Node::mount(widget, Context::default());
+  let (_, fonts) = registered_app_fonts();
+  for font in fonts {
+    renderer.register_font(font.to_vec());
+  }
+  {
+    let mut frame = || {
+      root.update();
+      perf.present_app(&root, &mut scene, &mut renderer, 0.0);
+    };
+    frame();
+    interact(&mut frame);
+    frame();
+  }
+  Ok(renderer.to_png()?)
 }
 
 /// Renders `widget` headlessly to PNG bytes at `width` x `height` (1x scale) using `renderer-cpu`.

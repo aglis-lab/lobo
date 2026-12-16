@@ -552,3 +552,106 @@ fn a_text_field_keeps_its_contents_after_a_move() {
   let field = tree.nodes.iter().find(|n| n.data.role == AccessibilityRole::TextField).unwrap();
   assert_eq!(field.data.value.as_deref(), Some("hello"));
 }
+
+/// Filters | Traces | Trace above (Span | Logs), as in a trace viewer.
+fn viewer() -> DockLayout {
+  let mut l = DockLayout::new();
+  let [filters, traces, trace, span, logs] =
+    ["hierarchy", "scene", "game", "assets", "console"].map(|k| l.tabs([k]));
+  let bottom =
+    l.split(Axis::Horizontal, [(span, ChildSize::Pixels(340.0)), (logs, ChildSize::Fraction(1.0))]);
+  let right = l
+    .split(Axis::Vertical, [(trace, ChildSize::Fraction(1.0)), (bottom, ChildSize::Pixels(300.0))]);
+  let root = l.split(
+    Axis::Horizontal,
+    [
+      (filters, ChildSize::Pixels(270.0)),
+      (traces, ChildSize::Pixels(380.0)),
+      (right, ChildSize::Fraction(1.0)),
+    ],
+  );
+  l.set_area("main", root);
+  l
+}
+
+/// The panels side by side with `panel`, and their sizes, in its parent split.
+fn siblings(l: &DockLayout, panel: &str) -> Vec<(Vec<String>, ChildSize)> {
+  fn walk(node: &DockNode, group: NodeId) -> Option<Vec<(Vec<String>, ChildSize)>> {
+    let DockNode::Split { children, sizes, .. } = node else { return None };
+    if children.iter().any(|c| c.id() == Some(group)) {
+      return Some(
+        children
+          .iter()
+          .zip(sizes)
+          .map(|(c, s)| (c.panels().iter().map(|p| p.kind.clone()).collect(), *s))
+          .collect(),
+      );
+    }
+    children.iter().find_map(|c| walk(c, group))
+  }
+  let group = l.find(&p(panel)).expect("open").node;
+  walk(&l.tree("main").unwrap().root, group).unwrap_or_default()
+}
+
+#[test]
+fn a_closed_panel_is_restored_where_and_as_big_as_the_default_layout_has_it() {
+  let counts = Rc::new(Counts::default());
+  let dock =
+    DockController::new(Signal::new(viewer()), registry(&counts)).preset("Default", viewer());
+  let kinds = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+  // Back beside its neighbour, at its own size; the neighbour fills the rest again.
+  dock.close(&p("assets"));
+  dock.restore("assets");
+  assert_eq!(
+    siblings(&dock.layout().peek(), "assets"),
+    [
+      (kinds(&["assets"]), ChildSize::Pixels(340.0)),
+      (kinds(&["console"]), ChildSize::Fraction(1.0))
+    ]
+  );
+  assert_eq!(
+    siblings(&dock.layout().peek(), "game").iter().map(|(_, s)| *s).collect::<Vec<_>>(),
+    [ChildSize::Fraction(1.0), ChildSize::Pixels(300.0)],
+    "the bottom row keeps its height"
+  );
+
+  // An open panel is only shown.
+  let before = dock.layout().peek();
+  dock.restore("scene");
+  assert_eq!(dock.layout().peek(), before);
+
+  // From nothing: the first comes back filling the area, the next beside it.
+  for k in ["hierarchy", "scene", "game", "assets", "console"] {
+    dock.close(&p(k));
+  }
+  assert_eq!(dock.layout().peek().panels().count(), 0);
+  dock.restore("hierarchy");
+  dock.restore("scene");
+  assert_eq!(
+    siblings(&dock.layout().peek(), "scene"),
+    [
+      (kinds(&["hierarchy"]), ChildSize::Fraction(1.0)),
+      (kinds(&["scene"]), ChildSize::Pixels(380.0))
+    ]
+  );
+  for k in ["game", "assets", "console"] {
+    dock.restore(k);
+  }
+  assert_eq!(dock.layout().peek().panels().count(), 5, "all back");
+  let l = dock.layout().peek();
+  assert_eq!(siblings(&l, "assets").len(), 2, "span and logs side by side");
+  assert!(siblings(&l, "assets").iter().any(|(k, _)| k == &kinds(&["console"])));
+
+  // Logs alone closed: Span had the bottom row to itself; it gets its own width back.
+  dock.reset_layout();
+  dock.close(&p("console"));
+  dock.restore("console");
+  assert_eq!(
+    siblings(&dock.layout().peek(), "console"),
+    [
+      (kinds(&["assets"]), ChildSize::Pixels(340.0)),
+      (kinds(&["console"]), ChildSize::Fraction(1.0))
+    ]
+  );
+}

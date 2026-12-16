@@ -8,9 +8,9 @@ use lobo::{
   GridView, ImeEvent, ListView, ListViewBuilder, MediaQuery, MediaQueryData, Modifiers, Node,
   Offset, Padding, PointerButton, PointerEvent, PointerId, Rect, Renderer, SafeArea, Scaffold,
   Scene, ScrollAlignment, ScrollController, Scrollbar, Signal, SingleChildScrollView, Size,
-  SizedBox, Text, TextField, TextInputType, TextPaint, Widget, clear_pointer_state, clipboard_read,
-  current_ime_request, dispatch_event, dispatch_ime, dispatch_pointer, focus, global_events, keys,
-  reset_clipboard, set_host_media_query, ui,
+  SizedBox, Text, TextField, TextFieldVariant, TextInputType, TextPaint, Widget,
+  clear_pointer_state, clipboard_read, current_ime_request, dispatch_event, dispatch_ime,
+  dispatch_pointer, focus, global_events, keys, reset_clipboard, set_host_media_query, ui,
 };
 
 struct MeasureStub(Size);
@@ -854,4 +854,70 @@ fn clipped_overscan_rows_never_steal_clicks_from_toolbar_jump_and_animate_button
   // 4. Clicking a visible row inside the list viewport still triggers its GestureDetector.
   click(Rect::new(20.0, 120.0, 100.0, 40.0));
   assert_eq!(row_taps.get(), 1);
+}
+
+#[test]
+fn read_only_plain_textfield_is_selectable_text_sized_to_its_lines() {
+  global_events.clear();
+  clear_pointer_state();
+  reset_clipboard();
+
+  let ctrl = Signal::new(String::from("aaaa bbbb cccc"));
+  let root = Node::mount(
+    ui!(Column {
+      children: [SizedBox {
+        width: 50.0,
+        child: TextField {
+          controller: ctrl.clone(),
+          variant: TextFieldVariant::Plain,
+          read_only: true,
+          font_size: 10.0,
+          input_type: TextInputType::Multiline,
+          max_lines: 100,
+        },
+      }],
+    }),
+    Context::default(),
+  );
+  let mut scene = Scene::new();
+  // The stub measures 6 px per character and 16 px per line at size 10.
+  let mut backend = MeasureStub(Size::new(400.0, 200.0));
+  present_once(&root, &mut scene, &mut backend);
+
+  assert!(dispatch_pointer(PointerEvent::Down {
+    pos: Offset::new(5.0, 5.0),
+    button: PointerButton::Primary,
+  }));
+  dispatch_pointer(PointerEvent::Up { pos: Offset::new(5.0, 5.0), button: PointerButton::Primary });
+  present_once(&root, &mut scene, &mut backend);
+  // Three wrapped lines of 16 px, no box padding.
+  let rect = focus::current_rect().expect("the field takes focus on click");
+  assert_eq!((rect.width, rect.height), (50.0, 48.0));
+
+  // Typing, pasting, cutting and Enter change nothing; select all + copy works.
+  dispatch_event(&EventKey::new('x'));
+  dispatch_event(&EventKey::new(keys::ENTER));
+  dispatch_event(&EventKey::new(keys::BACKSPACE));
+  dispatch_event(&EventKey::with_modifiers('a', Modifiers::META));
+  dispatch_event(&EventKey::with_modifiers('x', Modifiers::META));
+  dispatch_event(&EventKey::with_modifiers('v', Modifiers::META));
+  dispatch_ime(ImeEvent::Commit("typed".into()));
+  assert_eq!(ctrl.peek(), "aaaa bbbb cccc");
+  assert_eq!(clipboard_read().as_deref(), Some("aaaa bbbb cccc"), "Cmd+X copies only");
+  dispatch_event(&EventKey::with_modifiers('c', Modifiers::META));
+  assert_eq!(clipboard_read().as_deref(), Some("aaaa bbbb cccc"));
+
+  // Mouse: drag across the first line ("aaaa", 6 px per character) and copy just that.
+  dispatch_pointer(PointerEvent::Down {
+    pos: Offset::new(0.5, 8.0),
+    button: PointerButton::Primary,
+  });
+  dispatch_pointer(PointerEvent::Move(Offset::new(24.0, 8.0)));
+  dispatch_pointer(PointerEvent::Up {
+    pos: Offset::new(24.0, 8.0),
+    button: PointerButton::Primary,
+  });
+  present_once(&root, &mut scene, &mut backend);
+  dispatch_event(&EventKey::with_modifiers('c', Modifiers::META));
+  assert_eq!(clipboard_read().as_deref(), Some("aaaa"));
 }

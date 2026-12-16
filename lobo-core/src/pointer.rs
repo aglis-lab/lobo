@@ -149,6 +149,19 @@ impl PointerEvent {
 /// Returns `true` if handled (stops propagation to widgets behind it).
 pub type PointerCallback = Rc<dyn Fn(&PointerEvent, Rect) -> bool>;
 
+/// How a region takes part in drag selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DragRole {
+  #[default]
+  None,
+  /// Only taps (a `GestureDetector` without `on_drag`): once a press on it moves
+  /// [`DRAG_THRESHOLD`](crate::DRAG_THRESHOLD) px, a `Claims` region under the press
+  /// takes the pointer, and this region gets `TouchCancel` instead of the release.
+  Yields,
+  /// Takes drags that start on a `Yields` region inside it (a `SelectionArea`).
+  Claims,
+}
+
 #[derive(Clone)]
 pub(crate) struct PointerRegion {
   pub(crate) id: u64,
@@ -156,6 +169,7 @@ pub(crate) struct PointerRegion {
   pub(crate) handler: PointerCallback,
   /// Shown while the pointer is over the region (or the region has captured it).
   pub(crate) cursor: Option<CursorIcon>,
+  pub(crate) role: DragRole,
 }
 
 #[derive(Clone)]
@@ -178,6 +192,10 @@ struct ActiveTouch {
 pub(crate) struct PointerState {
   /// Focusable widgets in paint order (last = topmost).
   focus_targets: Vec<FocusTarget>,
+  /// While a modal is painted (dialog, scrim): how many regions and focus targets were
+  /// painted before it. Presses never reach those.
+  region_floor: usize,
+  focus_floor: usize,
   /// Custom pointer regions (sliders, scroll views, `GestureDetector`) in paint order.
   regions: Vec<PointerRegion>,
   /// Currently hovered focus id.
@@ -190,6 +208,9 @@ pub(crate) struct PointerState {
   touches: HashMap<PointerId, ActiveTouch>,
   /// Last known pointer position in logical pixels.
   last_pos: Option<Offset>,
+  /// Where the primary button went down on a `DragRole::Yields` region, until the
+  /// press turns into a drag or ends.
+  press_origin: Option<Offset>,
 }
 
 thread_local! {
@@ -215,6 +236,17 @@ pub(crate) fn begin_frame() {
     let mut s = s.borrow_mut();
     s.focus_targets.clear();
     s.regions.clear();
+    s.region_floor = 0;
+    s.focus_floor = 0;
+  });
+}
+
+/// A modal is painted here: what was painted so far no longer gets presses.
+pub(crate) fn mark_modal_floor() {
+  STATE.with(|s| {
+    let mut s = s.borrow_mut();
+    s.region_floor = s.regions.len();
+    s.focus_floor = s.focus_targets.len();
   });
 }
 
@@ -265,8 +297,17 @@ pub fn dispatch_pointer(event: PointerEvent) -> bool {
   }
 }
 
+/// Whether a focusable widget (a button, a field) is under `pos`.
+pub(crate) fn focus_target_at(pos: Offset) -> bool {
+  hit_focus_target(pos).is_some()
+}
+
+/// The topmost focus target under `pos` above the modal floor.
 fn hit_focus_target(pos: Offset) -> Option<FocusTarget> {
-  STATE.with(|s| s.borrow().focus_targets.iter().rev().find(|t| t.rect.contains(pos)).cloned())
+  STATE.with(|s| {
+    let s = s.borrow();
+    s.focus_targets.iter().skip(s.focus_floor).rev().find(|t| t.rect.contains(pos)).cloned()
+  })
 }
 
 fn find_region(id: u64) -> Option<PointerRegion> {
@@ -286,7 +327,48 @@ pub(crate) fn region_cursor() -> Option<CursorIcon> {
   })
 }
 
+/// A press on a tap-only region that moved far enough becomes a drag of the `Claims`
+/// region under where it started (text selection across clickable rows).
+fn hand_over_drag(pos: Offset) -> bool {
+  let handover = STATE.with(|s| {
+    let mut st = s.borrow_mut();
+    let origin = st.press_origin?;
+    if (pos.x - origin.x).hypot(pos.y - origin.y) < crate::DRAG_THRESHOLD {
+      return None;
+    }
+    st.press_origin = None;
+    let cap_id = st.captured_region?;
+    let captured = st.regions.iter().rev().find(|r| r.id == cap_id)?.clone();
+    if captured.role != DragRole::Yields {
+      return None;
+    }
+    let claimer = st
+      .regions
+      .iter()
+      .rev()
+      .find(|r| r.role == DragRole::Claims && r.rect.contains(origin))?
+      .clone();
+    Some((origin, captured, claimer))
+  });
+  let Some((origin, captured, claimer)) = handover else {
+    return false;
+  };
+  (captured.handler)(&PointerEvent::TouchCancel { id: PointerId::MOUSE }, captured.rect);
+  let down = PointerEvent::Down { pos: origin, button: PointerButton::Primary };
+  let taken = (claimer.handler)(&down, claimer.rect);
+  STATE.with(|s| s.borrow_mut().captured_region = taken.then_some(claimer.id));
+  if taken {
+    (claimer.handler)(&PointerEvent::Move(pos), claimer.rect);
+  }
+  wake();
+  true
+}
+
 fn handle_move(pos: Offset) -> bool {
+  if hand_over_drag(pos) {
+    STATE.with(|s| s.borrow_mut().last_pos = Some(pos));
+    return true;
+  }
   let cursor_before = region_cursor();
   let captured = STATE.with(|s| {
     let mut st = s.borrow_mut();
@@ -331,12 +413,18 @@ fn handle_down(pos: Offset, button: PointerButton) -> bool {
     return deliver_other_button(PointerEvent::Down { pos, button }, pos);
   }
 
-  let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
+  // Regions under a modal never get the press.
+  let regions: Vec<PointerRegion> =
+    STATE.with(|s| s.borrow().regions.iter().skip(s.borrow().region_floor).cloned().collect());
   for region in regions.iter().rev() {
     if region.rect.contains(pos)
       && (region.handler)(&PointerEvent::Down { pos, button }, region.rect)
     {
-      STATE.with(|s| s.borrow_mut().captured_region = Some(region.id));
+      STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.captured_region = Some(region.id);
+        st.press_origin = (region.role == DragRole::Yields).then_some(pos);
+      });
       if let Some(target) = hit_focus_target(pos) {
         focus::focus_by_id(&target.id);
       }
@@ -372,6 +460,7 @@ fn handle_up(pos: Offset, button: PointerButton) -> bool {
 
   let captured = STATE.with(|s| {
     let mut st = s.borrow_mut();
+    st.press_origin = None;
     let cap_id = st.captured_region.take()?;
     st.regions.iter().rev().find(|r| r.id == cap_id).cloned()
   });
@@ -674,8 +763,11 @@ impl Element for GestureDetector {
     let on_drag = self.on_drag.clone();
     let on_scroll = self.on_scroll.clone();
     let state_cb = state.clone();
-    cx.register_pointer(
+    // A tap-only detector lets a drag that starts on it select text instead.
+    let role = if self.on_drag.is_none() { DragRole::Yields } else { DragRole::None };
+    cx.register_pointer_role(
       id,
+      role,
       Rc::new(move |ev: &PointerEvent, rect: Rect| match ev {
         ev if ev.is_primary_down().is_some() => {
           let pos = ev.is_primary_down().unwrap();

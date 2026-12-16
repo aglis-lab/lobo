@@ -206,6 +206,7 @@ impl Element for SnackBar {
         padding: Padding::symmetric(12.0, 0.0),
         min: Size::new(48.0, 40.0),
         radius: 20.0,
+        font_size: None,
       }));
     }
     vec![ui!(Row {

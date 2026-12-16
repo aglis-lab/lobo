@@ -96,7 +96,11 @@ impl Element for ModalBarrierBody {
     cx.register_pointer(
       id,
       Rc::new(move |ev: &PointerEvent, _r: Rect| {
-        if ev.is_primary_down().is_some() {
+        if let Some(pos) = ev.is_primary_down() {
+          // A button painted above the scrim (in a sheet or dialog) gets its press.
+          if crate::pointer::focus_target_at(pos) {
+            return false;
+          }
           if dismissible && let Some(cb) = &on_dismiss {
             cb.call();
           }
@@ -290,6 +294,10 @@ impl Element for OverlayBody {
 #[derive(Clone)]
 pub(crate) struct ModalDismissHandler(pub(crate) Callback);
 
+/// Set inside [`show_dialog`]: its barrier already dims the screen and blocks input.
+#[derive(Clone)]
+pub(crate) struct InModalRoute;
+
 struct ModalDismissScope {
   dismiss: Option<Callback>,
   child: Widget,
@@ -297,9 +305,11 @@ struct ModalDismissScope {
 
 impl Element for ModalDismissScope {
   fn scope(&self, cx: &NodeCx) -> Option<Context> {
-    let cb = self.dismiss.clone()?;
     let mut values = AnyMap::new();
-    values.insert(Rc::new(ModalDismissHandler(cb)));
+    values.insert(Rc::new(InModalRoute));
+    if let Some(cb) = self.dismiss.clone() {
+      values.insert(Rc::new(ModalDismissHandler(cb)));
+    }
     Some(cx.context().with_scope(values))
   }
 

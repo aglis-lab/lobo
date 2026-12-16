@@ -66,6 +66,10 @@ pub struct Repaint {
 }
 
 impl Repaint {
+  pub(crate) fn new(dirty: Rc<Cell<bool>>) -> Self {
+    Repaint { dirty }
+  }
+
   /// Marks this node's display list dirty and wakes the run loop.
   pub fn mark(&self) {
     self.dirty.set(true);
@@ -108,6 +112,8 @@ pub(crate) enum WalkEvent {
   ModalBarrier,
   DropTarget(Rect, crate::drag::DropHandler),
   Semantics(crate::accessibility::RegisteredSemantics),
+  /// Runs again on every cached replay, in walk order (see `PaintCx::on_walk`).
+  Hook(Rc<dyn Fn()>),
   Child(usize, Option<Rect>),
   Overlay(usize),
 }
@@ -754,6 +760,7 @@ impl Node {
           WalkEvent::Semantics(reg) => {
             crate::accessibility::register(reg);
           }
+          WalkEvent::Hook(hook) => hook(),
           WalkEvent::Child(i, child_clip) => {
             kids[i].walk_paint(rect.origin(), cur, child_clip, scene, backend, overlays);
           }

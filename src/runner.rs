@@ -227,6 +227,26 @@ impl WindowHost {
     }
   }
 
+  /// Runs the Window menu entries chosen since last time, then shows the entries the app
+  /// set (macOS; nothing elsewhere).
+  fn sync_window_menu(&mut self) {
+    #[cfg(target_os = "macos")]
+    {
+      let chosen = crate::mac_menu::take_chosen();
+      for i in &chosen {
+        lobo::select_window_menu_item(*i);
+      }
+      if !chosen.is_empty()
+        && let Some(window) = &self.window
+      {
+        window.request_redraw();
+      }
+      if let Some(entries) = lobo::take_window_menu() {
+        crate::mac_menu::update(&entries);
+      }
+    }
+  }
+
   fn request_redraw(&self, w: Win) {
     match w {
       Win::Main => {
@@ -355,9 +375,19 @@ impl ApplicationHandler<UserEvent> for WindowHost {
 
     let initial_size = current_window_size().unwrap_or(HD_720);
     let title = current_app_title();
-    let attrs = Window::default_attributes().with_title(title.clone()).with_inner_size(
+    #[allow(unused_mut)]
+    let mut attrs = Window::default_attributes().with_title(title.clone()).with_inner_size(
       LogicalSize::new(f64::from(initial_size.width), f64::from(initial_size.height)),
     );
+    #[cfg(target_os = "macos")]
+    if lobo::current_title_bar_style() == lobo::TitleBarStyle::Transparent {
+      use winit::platform::macos::WindowAttributesExtMacOS;
+      attrs = attrs
+        .with_titlebar_transparent(true)
+        .with_fullsize_content_view(true)
+        .with_title_hidden(true);
+      lobo::set_title_bar_hosted(true);
+    }
     let window = match event_loop.create_window(attrs) {
       Ok(w) => Arc::new(w),
       Err(err) => {
@@ -397,6 +427,13 @@ impl ApplicationHandler<UserEvent> for WindowHost {
       render_thread.register_font(font);
     }
 
+    #[cfg(target_os = "macos")]
+    {
+      let proxy = self.proxy.clone();
+      crate::mac_menu::install(move || {
+        let _ = proxy.send_event(UserEvent::WakeUi);
+      });
+    }
     self.last_title = title;
     self.render_thread = Some(render_thread);
     self.window = Some(window.clone());
@@ -422,6 +459,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
   fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
     match event {
       UserEvent::WakeUi => {
+        self.sync_window_menu();
         if self.engine.poll_async() {
           event_loop.exit();
           return;
@@ -469,6 +507,8 @@ impl ApplicationHandler<UserEvent> for WindowHost {
       }
       WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
         if let Some(window) = &self.window {
+          // Full screen hides the macOS window buttons: title bars stop leaving room.
+          lobo::set_window_fullscreen(window.fullscreen().is_some());
           window.request_redraw();
         }
       }
@@ -510,6 +550,20 @@ impl ApplicationHandler<UserEvent> for WindowHost {
           && let Some(window) = &self.window
         {
           window.request_redraw();
+        }
+        // A press on a `WindowTitleBar`: move or zoom the window. Both must happen while
+        // the press is being handled (macOS drags with the current mouse event).
+        let req = lobo::take_window_action();
+        if let Some(window) = self.window.clone() {
+          if req.zoom {
+            window.set_maximized(!window.is_maximized());
+          }
+          if req.drag && state == ElementState::Pressed {
+            let _ = window.drag_window();
+            // The system tracks the drag and keeps its release; end the press here.
+            self.engine.dispatch_pointer(PointerEvent::Up { pos: self.cursor_pos, button: btn });
+            window.request_redraw();
+          }
         }
       }
       WindowEvent::MouseWheel { delta, .. } => {
@@ -663,6 +717,7 @@ impl ApplicationHandler<UserEvent> for WindowHost {
   }
 
   fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    self.sync_window_menu();
     if self.engine.poll_async() {
       event_loop.exit();
       return;

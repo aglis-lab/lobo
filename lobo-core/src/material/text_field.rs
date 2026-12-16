@@ -8,6 +8,7 @@ use crate::app::CursorIcon;
 use crate::layout::{Constraints, LayoutCx, PaintCx};
 use crate::material::common::{ValueChanged, control_no_activate, disabled_fg};
 use crate::material::form::{FormController, FormFieldGuard, TextValidator};
+use crate::render::Color;
 use crate::render::{
   Border, BoxPaint, IconData, Offset, Rect, Renderer, Size, TextPaint, draw_box, draw_caret,
   draw_icon,
@@ -16,6 +17,7 @@ use crate::text_edit::{
   ImeEvent, ImeRequest, TextEditState, TextInputType, TextSelection, VisualLine,
   layout_visual_lines,
 };
+use crate::theme::ThemeData;
 use crate::{Context, Element, EventKey, KeyHandler, NodeCx, PointerEvent, Signal, Widget, keys};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +25,9 @@ pub enum TextFieldVariant {
   #[default]
   Outlined,
   Filled,
+  /// No box, border or inset: looks like plain text and is exactly as tall as its text
+  /// (wrapped, when multi-line). With `read_only` it is selectable text.
+  Plain,
 }
 
 /// A single-line or multi-line text input (Flutter's `TextField`).
@@ -76,9 +81,29 @@ pub struct TextField {
   pub on_changed: Option<ValueChanged<String>>,
   #[widget(optional)]
   pub on_submitted: Option<ValueChanged<String>>,
+  /// Selectable and copyable (click, drag, double/triple click, Cmd/Ctrl+A/C) but not
+  /// editable, and without a caret.
+  #[widget(optional)]
+  pub read_only: bool,
+  /// Text size in logical pixels (default: the theme's `body_medium`).
+  #[widget(optional)]
+  pub font_size: Option<f32>,
 }
 
 impl TextField {
+  fn plain(&self) -> bool {
+    self.variant == TextFieldVariant::Plain
+  }
+
+  /// The paint for the field's text.
+  fn body_paint(&self, t: &ThemeData) -> TextPaint {
+    let mut style = t.text_theme.body_medium.clone();
+    if let Some(size) = self.font_size {
+      style.size = size;
+    }
+    style.resolve(t)
+  }
+
   fn is_multiline(&self) -> bool {
     self.max_lines.is_some_and(|n| n > 1) || self.input_type == TextInputType::Multiline
   }
@@ -194,6 +219,9 @@ struct TextFieldHandler {
 
 impl TextFieldHandler {
   fn apply_text(&self, next: String) {
+    if self.field.read_only {
+      return;
+    }
     self.field.set_text(next);
     if self.shared.validation_error.peek().is_some()
       && let Some(v) = &self.field.validator
@@ -211,6 +239,10 @@ impl TextFieldHandler {
         ed.preedit = if s.is_empty() { None } else { Some((s.clone(), *range)) };
         drop(ed);
         self.shared.bump();
+        true
+      }
+      ImeEvent::Commit(_) if self.field.read_only => {
+        ed.preedit = None;
         true
       }
       ImeEvent::Commit(s) => {
@@ -250,6 +282,10 @@ impl KeyHandler for TextFieldHandler {
           return true;
         }
         'c' | 'C' => {
+          let _ = self.shared.edit.borrow_mut().copy(&text, self.field.obscure_text);
+          return true;
+        }
+        'x' | 'X' if self.field.read_only => {
           let _ = self.shared.edit.borrow_mut().copy(&text, self.field.obscure_text);
           return true;
         }
@@ -452,6 +488,19 @@ impl Element for TextFieldControl {
 }
 
 impl TextFieldBody {
+  /// A plain field's height: its (wrapped) lines, within `min_lines`/`max_lines`.
+  fn plain_height(&self, cx: &LayoutCx, text: &str, body: &TextPaint, width: f32) -> f32 {
+    let line_h = cx.measure_text("", body).height.max(body.size * 1.2);
+    let lines = if self.field.is_multiline() {
+      let n = layout_visual_lines(text, width, &|s| cx.measure_text(s, body).width).len();
+      let n = n.max(self.field.min_lines.unwrap_or(1));
+      self.field.max_lines.map_or(n, |m| n.min(m.max(1)))
+    } else {
+      1
+    };
+    lines.max(1) as f32 * line_h
+  }
+
   const INPUT_HEIGHT: f32 = 40.0;
   const LINE_HEIGHT_EST: f32 = 20.0;
   const LABEL_GAP: f32 = 22.0;
@@ -486,7 +535,18 @@ impl TextFieldBody {
 }
 
 impl Element for TextFieldBody {
-  fn layout(&self, _cx: &mut LayoutCx, constraints: Constraints) -> Size {
+  fn layout(&self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
+    if self.field.plain() {
+      let text = self.field.controller.peek();
+      let body = self.field.body_paint(cx.theme());
+      let w = if constraints.has_bounded_width() {
+        constraints.max_width
+      } else {
+        cx.measure_text(&text, &body).width + 2.0
+      };
+      let h = self.plain_height(cx, &text, &body, w);
+      return constraints.constrain(Size::new(w, h));
+    }
     let w = if constraints.has_bounded_width() { constraints.max_width } else { 280.0 };
     constraints.constrain(Size::new(w, self.total_height()))
   }
@@ -506,6 +566,7 @@ impl Element for TextFieldBody {
     if hovered && !self.field.disabled {
       cx.set_hover_cursor(CursorIcon::Text);
     }
+    let plain = self.field.plain();
 
     // 1. Optional label above input box.
     let mut input_y = outer.y;
@@ -523,7 +584,11 @@ impl Element for TextFieldBody {
       input_y += Self::LABEL_GAP;
     }
 
-    let box_h = self.box_height().min(outer.bottom() - input_y).max(0.0);
+    let box_h = if plain {
+      outer.bottom() - input_y
+    } else {
+      self.box_height().min(outer.bottom() - input_y).max(0.0)
+    };
     let r = cx.renderer.snap_rect(Rect::new(outer.x, input_y, outer.width, box_h));
 
     // 2. Input box + focus / error border.
@@ -536,6 +601,7 @@ impl Element for TextFieldBody {
         }
       }
       TextFieldVariant::Filled => s.surface_container,
+      TextFieldVariant::Plain => Color::TRANSPARENT,
     };
     let border_color = if active_error.is_some() {
       s.error
@@ -546,7 +612,7 @@ impl Element for TextFieldBody {
     } else {
       s.outline
     };
-    if focused && !self.field.disabled {
+    if focused && !self.field.disabled && !plain {
       let ring_color = if active_error.is_some() {
         s.error.with_opacity(0.45)
       } else {
@@ -554,19 +620,23 @@ impl Element for TextFieldBody {
       };
       cx.renderer.stroke_rect(r.inflate(2.0), Border { color: ring_color, width: 2.0 }, 8.0);
     }
-    draw_box(
-      &mut cx.renderer,
-      r,
-      &BoxPaint {
-        color: bg,
-        border: Some(Border { color: border_color, width: 1.0 }),
-        radius: 6.0,
-        elevation: 0.0,
-      },
-    );
+    if !plain {
+      draw_box(
+        &mut cx.renderer,
+        r,
+        &BoxPaint {
+          color: bg,
+          border: Some(Border { color: border_color, width: 1.0 }),
+          radius: 6.0,
+          elevation: 0.0,
+        },
+      );
+    }
 
     // 3. Optional prefix / suffix icons.
-    let mut text_left = r.x + 12.0;
+    let inset = if plain { 0.0 } else { 12.0 };
+    let pad_y = if plain { 0.0 } else { 10.0 };
+    let mut text_left = r.x + inset;
     if let Some(icon) = self.field.prefix_icon {
       draw_icon(
         &mut cx.renderer,
@@ -584,16 +654,25 @@ impl Element for TextFieldBody {
         s.on_surface_variant,
       );
     }
-    let text_right = r.right() - if self.field.suffix_icon.is_some() { 38.0 } else { 12.0 };
+    let text_right = r.right() - if self.field.suffix_icon.is_some() { 38.0 } else { inset };
     let available_w = (text_right - text_left).max(4.0);
 
     // 4. Compute displayed text (with IME preedit or bullet masking) and selection/caret layout.
-    let body = t.text_theme.body_medium.clone().resolve(&t);
-    let line_h = cx.renderer.measure_text("", &body).height.max(16.0);
+    let body = self.field.body_paint(&t);
+    let line_h = if plain {
+      cx.renderer.measure_text("", &body).height.max(body.size * 1.2)
+    } else {
+      cx.renderer.measure_text("", &body).height.max(16.0)
+    };
     let multiline = self.field.is_multiline();
-    let text_top = if multiline { r.y + 10.0 } else { r.center().y - line_h / 2.0 };
-    let clip_rect =
-      Rect::new(text_left - 2.0, r.y + 2.0, available_w + 4.0, (r.height - 4.0).max(0.0));
+    let text_top = if multiline { r.y + pad_y } else { r.center().y - line_h / 2.0 };
+    let clip_inset = if plain { 0.0 } else { 2.0 };
+    let clip_rect = Rect::new(
+      text_left - 2.0,
+      r.y + clip_inset,
+      available_w + 4.0,
+      (r.height - 2.0 * clip_inset).max(0.0),
+    );
 
     let (selection, preedit) = {
       let mut ed = self.shared.edit.borrow_mut();
@@ -661,7 +740,7 @@ impl Element for TextFieldBody {
       let mut ed = self.shared.edit.borrow_mut();
       if multiline {
         ed.scroll_x = 0.0;
-        let visible_h = (r.height - 20.0).max(line_h);
+        let visible_h = (r.height - 2.0 * pad_y).max(line_h);
         let caret_top = caret_line as f32 * line_h;
         if caret_top < ed.scroll_y {
           ed.scroll_y = caret_top;
@@ -835,7 +914,7 @@ impl Element for TextFieldBody {
       text_top + caret_line as f32 * line_h - scroll_y,
     );
     if focused && !self.field.disabled {
-      if selection.is_collapsed() || preedit_range.is_some() {
+      if (selection.is_collapsed() || preedit_range.is_some()) && !self.field.read_only {
         draw_caret(&mut cx.renderer, caret_pos, line_h, s.on_surface);
       }
       // Register active IME handler & cursor rect for host candidate window & mobile soft keyboard.

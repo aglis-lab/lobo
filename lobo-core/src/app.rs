@@ -301,6 +301,11 @@ pub struct App {
   /// Completely stripped out in release builds.
   #[widget(optional)]
   pub show_damage: bool,
+  /// The window's title bar; `TitleBarStyle::Transparent` puts the content under it on
+  /// macOS so the app can draw its own (see [`crate::WindowTitleBar`]). Read when the window
+  /// is created.
+  #[widget(optional)]
+  pub title_bar: crate::TitleBarStyle,
   /// Optional maximum frame rate cap in FPS (e.g. `max_fps: 60` or `max_fps: 30`).
   ///
   /// `0` (the default) automatically paces animations to the monitor's refresh rate.
@@ -340,6 +345,7 @@ impl Element for App {
     set_perf_monitor_enabled(self.perf_monitor);
     set_show_damage_enabled(self.show_damage);
     set_app_max_fps(self.max_fps);
+    crate::window_chrome::set_title_bar_style(self.title_bar);
     let data = self.resolved_theme();
     Some(ui!(Theme {
       data,

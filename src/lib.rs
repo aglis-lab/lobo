@@ -16,6 +16,11 @@ pub mod clipboard;
 pub mod desktop_a11y;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
+#[cfg(all(
+  not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
+  any(feature = "cpu", feature = "gpu")
+))]
+mod file_dialog;
 #[cfg(all(target_os = "macos", any(feature = "cpu", feature = "gpu")))]
 mod mac_menu;
 #[cfg(all(feature = "cpu", target_os = "macos"))]
@@ -34,6 +39,17 @@ pub mod web_a11y;
 #[cfg(all(target_os = "android", feature = "android", any(feature = "cpu", feature = "gpu")))]
 pub use android::run_android;
 pub use desktop_a11y::DesktopAccessibilityAdapter;
+#[cfg(all(
+  not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
+  any(feature = "cpu", feature = "gpu")
+))]
+pub use file_dialog::{pick_file, pick_folder};
+/// GPU sharing for zero-copy viewports: draw Lobo on the app's `wgpu` device and show the
+/// app's textures in an [`ExternalView`].
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub use lobo_renderer_gpu::{
+  SharedGpu, remove_external_texture, set_external_texture, share_gpu, wgpu,
+};
 #[cfg(target_arch = "wasm32")]
 pub use web::{WebAppOptions, run_web, run_web_with_options};
 

@@ -452,7 +452,10 @@ pub fn dispatch_event(event: &EventKey) -> EventResult {
     }
     _ => {}
   }
-  let result = crate::global_events.dispatch(event);
+  let mut result = crate::global_events.dispatch(event);
+  if result == EventResult::Ignored && crate::raw_input::run_shortcut(event) {
+    result = EventResult::Handled;
+  }
   if result == EventResult::Ignored && event.key == keys::ESCAPE && focus::current().is_some() {
     focus::set(None);
     return EventResult::Handled;

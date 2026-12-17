@@ -633,28 +633,26 @@ impl Element for TextFieldBody {
       );
     }
 
-    // 3. Optional prefix / suffix icons.
+    // 3. Optional prefix / suffix icons: centred on a single line (shrinking to fit compact
+    // 22-28 px fields), on the first line of a multi-line field.
     let inset = if plain { 0.0 } else { 12.0 };
     let pad_y = if plain { 0.0 } else { 10.0 };
+    let multiline = self.field.is_multiline();
+    let icon_size = (r.height - 6.0).clamp(12.0, 20.0);
+    let icon_y = if multiline { r.y + pad_y } else { r.center().y - icon_size / 2.0 };
+    let icon_inset = if plain { 0.0 } else { 10.0 };
     let mut text_left = r.x + inset;
     if let Some(icon) = self.field.prefix_icon {
-      draw_icon(
-        &mut cx.renderer,
-        Rect::new(r.x + 10.0, r.y + 10.0, 20.0, 20.0),
-        icon,
-        s.on_surface_variant,
-      );
-      text_left = r.x + 38.0;
+      let at = Rect::new(r.x + icon_inset, icon_y, icon_size, icon_size);
+      draw_icon(&mut cx.renderer, at, icon, s.on_surface_variant);
+      text_left = at.right() + 8.0;
     }
+    let mut text_right = r.right() - inset;
     if let Some(icon) = self.field.suffix_icon {
-      draw_icon(
-        &mut cx.renderer,
-        Rect::new(r.right() - 30.0, r.y + 10.0, 20.0, 20.0),
-        icon,
-        s.on_surface_variant,
-      );
+      let at = Rect::new(r.right() - icon_inset - icon_size, icon_y, icon_size, icon_size);
+      draw_icon(&mut cx.renderer, at, icon, s.on_surface_variant);
+      text_right = at.x - 8.0;
     }
-    let text_right = r.right() - if self.field.suffix_icon.is_some() { 38.0 } else { inset };
     let available_w = (text_right - text_left).max(4.0);
 
     // 4. Compute displayed text (with IME preedit or bullet masking) and selection/caret layout.
@@ -664,7 +662,6 @@ impl Element for TextFieldBody {
     } else {
       cx.renderer.measure_text("", &body).height.max(16.0)
     };
-    let multiline = self.field.is_multiline();
     let text_top = if multiline { r.y + pad_y } else { r.center().y - line_h / 2.0 };
     let clip_inset = if plain { 0.0 } else { 2.0 };
     let clip_rect = Rect::new(

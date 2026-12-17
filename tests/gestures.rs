@@ -51,9 +51,36 @@ fn gesture_detector_reports_drag_deltas_while_pressed_and_scrolls_over_it() {
   dispatch_pointer(PointerEvent::Move(at(200.0, 13.0))); // outside: still dragging
   dispatch_pointer(PointerEvent::Up { pos: at(200.0, 13.0), button: primary });
   dispatch_pointer(PointerEvent::Move(at(30.0, 30.0))); // released
-  dispatch_pointer(PointerEvent::Scroll { pos: at(50.0, 50.0), delta_y: 36.0 });
-  dispatch_pointer(PointerEvent::Scroll { pos: at(300.0, 200.0), delta_y: 12.0 }); // outside
+  dispatch_pointer(PointerEvent::Scroll { pos: at(50.0, 50.0), delta_x: 0.0, delta_y: 36.0 });
+  dispatch_pointer(PointerEvent::Scroll { pos: at(300.0, 200.0), delta_x: 0.0, delta_y: 12.0 }); // outside
 
   assert_eq!(*drags.borrow(), vec![at(5.0, 3.0), at(185.0, 0.0)]);
   assert_eq!(*scrolls.borrow(), vec![36.0]);
+}
+
+#[test]
+fn gesture_detector_reports_a_double_tap_for_two_close_quick_taps() {
+  clear_pointer_state();
+  let (taps, doubles) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(0)));
+  let (t, d) = (taps.clone(), doubles.clone());
+  let app = ui!(Align {
+    alignment: Alignment::TOP_LEFT,
+    child: GestureDetector {
+      on_tap: move || *t.borrow_mut() += 1,
+      on_double_tap: move || *d.borrow_mut() += 1,
+      child: SizedBox { width: 100.0, height: 100.0 },
+    },
+  });
+  let node = Node::mount(app, Context::default());
+  node.present(&mut Scene::new(), &mut Null);
+  let tap = |x: f32| {
+    let (pos, button) = (Offset::new(x, 10.0), PointerButton::Primary);
+    dispatch_pointer(PointerEvent::Down { pos, button });
+    dispatch_pointer(PointerEvent::Up { pos, button });
+  };
+  tap(10.0);
+  tap(12.0); // double
+  tap(14.0); // a third tap starts over
+  tap(40.0); // too far from the third
+  assert_eq!((*taps.borrow(), *doubles.borrow()), (4, 1));
 }

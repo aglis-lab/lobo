@@ -15,9 +15,9 @@ mod text_shaper;
 pub use cmd::{DisplayList, DrawCmd, Item, LayerId};
 pub use geometry::{HD_720, Offset, Rect, Size};
 pub use paint::{
-  Border, BoxPaint, Color, DEFAULT_TEXT_FONT, DEFAULT_TEXT_FONT_FAMILY, ICON_FONT,
-  ICON_FONT_FAMILY, IconData, ImageData, ImageFit, TextPaint, ToggleColors, TrackColors,
-  compute_image_layout,
+  Border, BoxPaint, Color, DEFAULT_TEXT_FONT, DEFAULT_TEXT_FONT_FAMILY, ExternalImage, ICON_FONT,
+  ICON_FONT_FAMILY, IMAGE_CACHE_BUDGET_BYTES, IconData, ImageCache, ImageData, ImageFit, TextPaint,
+  ToggleColors, TrackColors, compute_image_layout,
 };
 pub use recorder::Recorder;
 pub use scene::{Frame, Scene, SceneTimings};
@@ -65,6 +65,9 @@ pub trait Renderer {
 
   /// Draws decoded RGBA8 `image` into `rect` using `fit`.
   fn draw_image(&mut self, _image: &ImageData, _rect: Rect, _fit: ImageFit) {}
+
+  /// Draws an app-rendered texture (see [`ExternalImage`]); backends without one skip it.
+  fn draw_external(&mut self, _image: &ExternalImage, _rect: Rect, _fit: ImageFit) {}
 
   /// Restricts drawing to `rect` (intersected with the current clip) until `pop_clip`.
   fn push_clip(&mut self, rect: Rect);

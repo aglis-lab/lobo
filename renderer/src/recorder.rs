@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-  Border, Color, DisplayList, DrawCmd, ImageData, ImageFit, Item, LayerId, Offset, Rect, Renderer,
-  Size, TextPaint,
+  Border, Color, DisplayList, DrawCmd, ExternalImage, ImageData, ImageFit, Item, LayerId, Offset,
+  Rect, Renderer, Size, TextPaint,
 };
 
 /// A [`Renderer`] that records primitives into a [`DisplayList`].
@@ -145,6 +145,13 @@ impl Renderer for Recorder<'_> {
       return;
     }
     self.push_cmd(DrawCmd::Image { image: image.clone(), rect, fit }, rect);
+  }
+
+  fn draw_external(&mut self, image: &ExternalImage, rect: Rect, fit: ImageFit) {
+    if rect.is_empty() || image.width == 0 || image.height == 0 {
+      return;
+    }
+    self.push_cmd(DrawCmd::External { image: *image, rect, fit }, rect);
   }
 
   fn push_clip(&mut self, rect: Rect) {

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::layout::{Constraints, LayoutCx, PaintCx};
-use crate::render::{ImageData, ImageFit, Renderer, Size};
+use crate::render::{ExternalImage, ImageData, ImageFit, Renderer, Size};
 use crate::{Context, Element, NodeCx, Signal, Slot, Widget};
 
 const MAX_DECODED_IMAGES: usize = 128;
@@ -357,5 +357,31 @@ impl Element for ImagePlaceholder {
     let s = cx.theme().color_scheme;
     let color = if self.is_error { s.error_container } else { s.surface_container_high };
     cx.renderer.fill_rect(cx.rect(), color, self.radius);
+  }
+}
+
+/// Shows an app-rendered GPU texture (a game or scene viewport) filling the space it is given,
+/// fitted by `fit`. The app renders into the texture on the shared device and sets `image` to
+/// `image.next_frame(..)`: only this widget repaints, and no pixels are copied. Backends
+/// without a shared GPU device draw nothing here.
+#[derive(Widget)]
+#[non_exhaustive]
+pub struct ExternalView {
+  pub image: Signal<ExternalImage>,
+  #[widget(optional)]
+  pub fit: ImageFit,
+}
+
+impl Element for ExternalView {
+  fn layout(&self, _cx: &mut LayoutCx, constraints: Constraints) -> Size {
+    let nat = self.image.with(|i| Size::new(i.width as f32, i.height as f32));
+    let w = if constraints.has_bounded_width() { constraints.max_width } else { nat.width };
+    let h = if constraints.has_bounded_height() { constraints.max_height } else { nat.height };
+    constraints.constrain(Size::new(w, h))
+  }
+
+  fn paint(&self, cx: &mut PaintCx) {
+    let image = self.image.get();
+    cx.renderer.draw_external(&image, cx.rect(), self.fit);
   }
 }

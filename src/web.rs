@@ -551,11 +551,11 @@ fn attach_pointer_and_wheel_listeners(
     let r = cv.get_bounding_client_rect();
     let pos =
       Offset::new(ev.client_x() as f32 - r.left() as f32, ev.client_y() as f32 - r.top() as f32);
-    if st
-      .borrow_mut()
-      .engine
-      .dispatch_pointer(PointerEvent::Scroll { pos, delta_y: ev.delta_y() as f32 })
-    {
+    if st.borrow_mut().engine.dispatch_pointer(PointerEvent::Scroll {
+      pos,
+      delta_x: ev.delta_x() as f32,
+      delta_y: ev.delta_y() as f32,
+    }) {
       sched();
     }
   });

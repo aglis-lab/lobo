@@ -27,6 +27,7 @@ use crate::{Callback, Element, NodeCx, Signal, ValueChanged, Widget};
 #[derive(Default)]
 pub(crate) struct WindowState {
   pointer: PointerState,
+  raw_input: crate::raw_input::RawInputState,
   focus: focus::State,
   ime: ImeGlobalState,
   a11y: A11yFrameState,
@@ -43,6 +44,7 @@ impl WindowState {
   /// Exchanges every field with the thread's current state.
   fn swap(&mut self) {
     crate::pointer::swap_window_state(&mut self.pointer);
+    crate::raw_input::swap_window_state(&mut self.raw_input);
     focus::swap_window_state(&mut self.focus);
     crate::text_edit::swap_window_state(&mut self.ime);
     crate::accessibility::swap_window_state(&mut self.a11y);

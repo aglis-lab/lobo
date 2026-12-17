@@ -34,6 +34,10 @@ pub struct MenuAnchor {
   /// window (the default lines up the left edges).
   #[widget(optional)]
   pub align_end: bool,
+  /// Puts the popup's top-left here, relative to the anchor's (a context menu at the
+  /// pointer), instead of below the anchor.
+  #[widget(optional)]
+  pub position: Option<Offset>,
 }
 
 impl Element for MenuAnchor {
@@ -69,7 +73,7 @@ impl Element for MenuAnchor {
     if cx.child_count() > 1 {
       let menu = cx.layout_child(1, Constraints::loose(Size::new(280.0, f32::INFINITY)));
       let x = if self.align_end { anchor.width - menu.width } else { 0.0 };
-      cx.place_child(1, Offset::new(x, anchor.height + 4.0));
+      cx.place_child(1, self.position.unwrap_or(Offset::new(x, anchor.height + 4.0)));
     }
     anchor
   }
@@ -140,7 +144,7 @@ impl Element for MenuPanel {
         id,
         rect: screen,
         handler: Rc::new(move |ev: &PointerEvent, _| {
-          if let Some(pos) = ev.is_primary_down()
+          if let PointerEvent::Down { pos, .. } | PointerEvent::TouchDown { pos, .. } = *ev
             && !rect.contains(pos)
           {
             on_dismiss.call();
@@ -488,6 +492,85 @@ impl Element for PopupMenuBody {
       open: is_open,
       on_dismiss: move || dismiss_sig.set(false),
       child: trigger,
+      menu_children: entries,
+    }))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ContextMenu
+// ---------------------------------------------------------------------------
+
+/// Opens a menu of [`PopupMenuItem`]s where `child` is right-clicked (secondary button).
+/// Choosing an item, clicking elsewhere or pressing Escape closes it.
+#[derive(Widget, Clone)]
+#[non_exhaustive]
+pub struct ContextMenu {
+  pub items: Vec<PopupMenuItem>,
+  pub child: Widget,
+  #[widget(optional)]
+  pub on_selected: Option<ValueChanged<String>>,
+}
+
+#[derive(Default)]
+struct ContextMenuState {
+  at: Option<Signal<Option<Offset>>>,
+}
+
+impl Element for ContextMenu {
+  fn scope(&self, cx: &crate::NodeCx) -> Option<Context> {
+    let st = cx.state::<ContextMenuState>();
+    let at = st.borrow_mut().at.get_or_insert_with(|| Signal::new(None)).clone();
+    let mut map = anymap3::AnyMap::new();
+    map.insert(Rc::new(at));
+    Some(cx.context().with_scope(map))
+  }
+
+  fn build(&self, _context: &Context) -> Option<Widget> {
+    Some(Widget::from(ContextMenuBody { menu: self.clone() }))
+  }
+}
+
+struct ContextMenuBody {
+  menu: ContextMenu,
+}
+
+impl Element for ContextMenuBody {
+  fn build(&self, context: &Context) -> Option<Widget> {
+    let at = (*context.read::<Signal<Option<Offset>>>()).clone();
+    let entries: Vec<Widget> = self
+      .menu
+      .items
+      .iter()
+      .map(|item| {
+        let (val, on_sel, close) = (item.value.clone(), self.menu.on_selected.clone(), at.clone());
+        ui!(MenuItemButton {
+          leading_icon: item.icon,
+          on_pressed: move || {
+            close.set(None);
+            if let Some(cb) = &on_sel {
+              cb.call(val.clone());
+            }
+          },
+          child: Text { text: item.label.clone() },
+        })
+      })
+      .collect();
+    let (open_at, dismiss) = (at.clone(), at.clone());
+    Some(ui!(MenuAnchor {
+      open: at.get().is_some(),
+      position: at.get(),
+      on_dismiss: move || dismiss.set(None),
+      child: crate::PointerListener {
+        on_event: move |ev: &PointerEvent, rect: Rect| match *ev {
+          PointerEvent::Down { pos, button: crate::PointerButton::Secondary } => {
+            open_at.set(Some(Offset::new(pos.x - rect.x, pos.y - rect.y)));
+            true
+          }
+          _ => false,
+        },
+        child: self.menu.child.clone(),
+      },
       menu_children: entries,
     }))
   }

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-  Border, Color, DEFAULT_TEXT_FONT_FAMILY, DrawCmd, Frame, ICON_FONT_FAMILY, ImageData, ImageFit,
-  Offset, Rect, Size, TextPaint,
+  Border, Color, DEFAULT_TEXT_FONT_FAMILY, DrawCmd, ExternalImage, Frame, ICON_FONT_FAMILY,
+  ImageData, ImageFit, Offset, Rect, Size, TextPaint,
 };
 
 const MAGIC: &[u8; 4] = b"LBF1";
@@ -126,18 +126,22 @@ fn encode_cmd(out: &mut Vec<u8>, cmd: &DrawCmd) {
     DrawCmd::Image { image, rect, fit } => {
       out.push(10);
       put_u64(out, image.id);
+      put_u64(out, image.generation);
       put_u32(out, image.width);
       put_u32(out, image.height);
       put_u32(out, image.rgba.len() as u32);
       out.extend_from_slice(&image.rgba);
       put_rect(out, *rect);
-      out.push(match fit {
-        ImageFit::Contain => 0,
-        ImageFit::Cover => 1,
-        ImageFit::Fill => 2,
-        ImageFit::ScaleDown => 3,
-        ImageFit::None => 4,
-      });
+      out.push(fit_tag(*fit));
+    }
+    DrawCmd::External { image, rect, fit } => {
+      out.push(16);
+      put_u64(out, image.id);
+      put_u64(out, image.generation);
+      put_u32(out, image.width);
+      put_u32(out, image.height);
+      put_rect(out, *rect);
+      out.push(fit_tag(*fit));
     }
     DrawCmd::PushClip(r) => {
       out.push(11);
@@ -222,26 +226,47 @@ fn decode_cmd(cur: &mut Cursor<'_>) -> Option<DrawCmd> {
     }
     10 => {
       let id = cur.u64()?;
+      let generation = cur.u64()?;
       let width = cur.u32()?;
       let height = cur.u32()?;
       let len = cur.u32()? as usize;
       let rgba: Arc<[u8]> = Arc::from(cur.take(len)?);
       let rect = cur.rect()?;
-      let fit = match cur.u8()? {
-        0 => ImageFit::Contain,
-        1 => ImageFit::Cover,
-        2 => ImageFit::Fill,
-        3 => ImageFit::ScaleDown,
-        _ => ImageFit::None,
-      };
-      Some(DrawCmd::Image { image: ImageData { id, width, height, rgba }, rect, fit })
+      let fit = fit_from_tag(cur.u8()?);
+      Some(DrawCmd::Image { image: ImageData { id, generation, width, height, rgba }, rect, fit })
     }
     11 => Some(DrawCmd::PushClip(cur.rect()?)),
     12 => Some(DrawCmd::PushClipRRect { rect: cur.rect()?, radius: cur.f32()? }),
     13 => Some(DrawCmd::PopClip),
     14 => Some(DrawCmd::PushOpacity(cur.f32()?)),
     15 => Some(DrawCmd::PopOpacity),
+    16 => {
+      let (id, generation) = (cur.u64()?, cur.u64()?);
+      let (width, height) = (cur.u32()?, cur.u32()?);
+      let image = ExternalImage { id, generation, width, height };
+      Some(DrawCmd::External { image, rect: cur.rect()?, fit: fit_from_tag(cur.u8()?) })
+    }
     _ => None,
+  }
+}
+
+fn fit_tag(fit: ImageFit) -> u8 {
+  match fit {
+    ImageFit::Contain => 0,
+    ImageFit::Cover => 1,
+    ImageFit::Fill => 2,
+    ImageFit::ScaleDown => 3,
+    ImageFit::None => 4,
+  }
+}
+
+fn fit_from_tag(tag: u8) -> ImageFit {
+  match tag {
+    0 => ImageFit::Contain,
+    1 => ImageFit::Cover,
+    2 => ImageFit::Fill,
+    3 => ImageFit::ScaleDown,
+    _ => ImageFit::None,
   }
 }
 
@@ -324,7 +349,8 @@ mod tests {
 
   #[test]
   fn frame_binary_codec_round_trips_all_draw_commands() {
-    let img = ImageData::new(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+    let first = ImageData::new(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+    let img = first.next_frame(2, 1, vec![0, 0, 255, 255, 0, 255, 0, 255]).unwrap();
     let frame = Frame {
       size: Size::new(800.0, 600.0),
       scale: 2.0,
@@ -350,6 +376,11 @@ mod tests {
           },
         },
         DrawCmd::Image { image: img, rect: Rect::new(0.0, 0.0, 20.0, 10.0), fit: ImageFit::Cover },
+        DrawCmd::External {
+          image: ExternalImage::new(640, 360).next_frame(800, 450),
+          rect: Rect::new(0.0, 0.0, 80.0, 45.0),
+          fit: ImageFit::Contain,
+        },
         DrawCmd::PushClipRRect { rect: Rect::new(0.0, 0.0, 50.0, 50.0), radius: 8.0 },
         DrawCmd::PushOpacity(0.5),
         DrawCmd::PopOpacity,

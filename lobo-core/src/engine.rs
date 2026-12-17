@@ -23,7 +23,7 @@ use crate::media_query::update_host_media_query;
 use crate::render::{Frame, Offset, Renderer, Scene, Size};
 use crate::text_edit::{ImeEvent, ImeRequest, current_ime_request, dispatch_ime};
 use crate::{
-  Context, EventKey, EventResult, Node, Padding, PerfLayer, PointerEvent, RenderTimings,
+  Context, EventKey, EventResult, Node, Padding, PerfLayer, PointerEvent, RawInput, RenderTimings,
   UiExecutor, Widget, dispatch_event, dispatch_pointer, keys, set_exit_handler, set_redraw_waker,
   take_exit_requested,
 };
@@ -66,6 +66,9 @@ pub struct EngineTick {
   pub request_next_frame: bool,
   /// Active frame-rate cap from `App::max_fps`, if any.
   pub max_fps: Option<u32>,
+  /// Whether a `RawInputListener` holds the pointer lock: hide, grab and stop the cursor, and
+  /// send raw mouse motion with [`Engine::dispatch_raw`].
+  pub pointer_locked: bool,
 }
 
 /// Host-driven Lobo UI engine.
@@ -279,6 +282,26 @@ impl Engine {
     res
   }
 
+  /// Delivers a physical key or raw mouse motion to the focused / locking `RawInputListener`;
+  /// returns whether it was used. A host sends every key press here first, and as an
+  /// [`EventKey`] (`dispatch_key`) only when this returns `false`.
+  pub fn dispatch_raw(&mut self, input: &RawInput) -> bool {
+    crate::window::activate(self.id);
+    let handled = self.executor.enter(|| {
+      let used = crate::dispatch_raw_input(input);
+      self.root.update();
+      used
+    });
+    self.executor.poll();
+    handled
+  }
+
+  /// Releases the pointer lock (the window lost focus).
+  pub fn release_pointer_lock(&mut self) {
+    crate::window::activate(self.id);
+    crate::set_pointer_lock(None);
+  }
+
   /// Dispatches a logical-pixel pointer event into the widget tree inside the UI async context.
   pub fn dispatch_pointer(&mut self, event: PointerEvent) -> bool {
     crate::window::activate(self.id);
@@ -375,6 +398,7 @@ impl Engine {
         exit_requested,
         request_next_frame: false,
         max_fps: current_max_fps(),
+        pointer_locked: false,
       };
     }
 
@@ -428,6 +452,7 @@ impl Engine {
       exit_requested,
       request_next_frame,
       max_fps: current_max_fps(),
+      pointer_locked: crate::pointer_lock().is_some(),
     }
   }
 

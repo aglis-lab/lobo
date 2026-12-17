@@ -205,6 +205,18 @@ impl DockController {
     self.0.focused.set(Some(id));
   }
 
+  /// Whether `panel` is on screen (the shown tab of its group, not behind a maximized panel).
+  /// Reading it in `build` rebuilds when that changes, e.g. to skip rendering hidden views.
+  pub fn is_visible(&self, panel: impl Into<PanelId>) -> bool {
+    let panel = panel.into();
+    self.0.layout.with(|l| l.is_visible(&panel))
+  }
+
+  /// Every panel on screen (see [`Self::is_visible`]).
+  pub fn visible_panels(&self) -> Vec<PanelId> {
+    self.0.layout.with(|l| l.panels().filter(|p| l.is_visible(p)).cloned().collect())
+  }
+
   /// The panel last clicked or focused, if it is still open.
   pub fn focused(&self) -> Option<PanelId> {
     self.0.focused.peek().filter(|p| self.0.layout.peek().find(p).is_some())

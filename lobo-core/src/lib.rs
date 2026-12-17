@@ -23,6 +23,7 @@ mod overlay;
 mod perf;
 pub mod pointer;
 mod provider;
+mod raw_input;
 mod render;
 mod scroll;
 mod scroll_widgets;
@@ -64,7 +65,7 @@ pub use custom_paint::{CustomPaint, CustomPainter, Painter};
 pub use drag::{DRAG_THRESHOLD, DragData, DragFilter, DragTarget, Draggable};
 pub use engine::{Engine, EngineTick, ViewportMeasurer};
 pub use executor::UiExecutor;
-pub use image::{Image, ImageSource, decode_png_rgba};
+pub use image::{ExternalView, Image, ImageSource, decode_png_rgba};
 pub use layout::{Constraints, Flex, FlexFit, LayoutCx, PaintCx, focus};
 pub use material::*;
 pub use media_query::{
@@ -82,10 +83,15 @@ pub use overlay::{
 };
 pub use perf::*;
 pub use pointer::{
-  GestureDetector, PointerButton, PointerCallback, PointerEvent, PointerId, PointerKind,
-  PointerListener, TOUCH_SLOP, clear_pointer_state, dispatch_pointer,
+  DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, GestureDetector, PointerButton, PointerCallback,
+  PointerEvent, PointerId, PointerKind, PointerListener, TOUCH_SLOP, clear_pointer_state,
+  dispatch_pointer,
 };
 pub use provider::*;
+pub use raw_input::{
+  KeyInput, RawInput, RawInputListener, Shortcut, Shortcuts, clear_raw_input_state,
+  dispatch_raw_input, pointer_lock, set_pointer_lock,
+};
 pub use render::*;
 pub use scroll::{ScrollAlignment, ScrollController, Scrollbar, SingleChildScrollView};
 pub use signal::*;

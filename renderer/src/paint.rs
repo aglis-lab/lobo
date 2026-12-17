@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -193,10 +194,13 @@ pub enum ImageFit {
 /// Decoded RGBA8 bitmap ready to send across threads to any [`Renderer`](crate::Renderer).
 ///
 /// Pixels are stored row-major, straight-alpha sRGB (`width * height * 4` bytes).
-/// Backends cache uploaded textures/pixmaps keyed by [`ImageData::id`].
+/// Backends cache uploaded textures/pixmaps keyed by [`ImageData::id`]; an image with the same
+/// `id` and a newer `generation` replaces the cached copy in place (see [`ImageData::next_frame`]).
 #[derive(Clone, Debug)]
 pub struct ImageData {
   pub id: u64,
+  /// Bumped by [`ImageData::next_frame`]; the cached copy of `id` is re-uploaded when it changes.
+  pub generation: u64,
   pub width: u32,
   pub height: u32,
   pub rgba: Arc<[u8]>,
@@ -205,6 +209,7 @@ pub struct ImageData {
 impl PartialEq for ImageData {
   fn eq(&self, other: &Self) -> bool {
     self.id == other.id
+      && self.generation == other.generation
       && self.width == other.width
       && self.height == other.height
       && (Arc::ptr_eq(&self.rgba, &other.rgba) || *self.rgba == *other.rgba)
@@ -221,7 +226,7 @@ impl ImageData {
       return None;
     }
     let id = NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-    Some(ImageData { id, width, height, rgba })
+    Some(ImageData { id, generation: 0, width, height, rgba })
   }
 
   /// Creates an image with a caller-supplied stable `id` (e.g. a content hash).
@@ -231,12 +236,132 @@ impl ImageData {
     if width == 0 || height == 0 || rgba.len() != expected {
       return None;
     }
-    Some(ImageData { id, width, height, rgba })
+    Some(ImageData { id, generation: 0, width, height, rgba })
+  }
+
+  /// The next frame of a live image (a video or game viewport): same `id`, next `generation`.
+  /// Backends replace the cached copy instead of keeping every frame, so a stream holds one.
+  /// Returns `None` on the same size mismatch as [`ImageData::new`].
+  pub fn next_frame(&self, width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Option<Self> {
+    let mut image = ImageData::with_id(self.id, width, height, rgba)?;
+    image.generation = self.generation + 1;
+    Some(image)
   }
 
   /// Logical size of this bitmap at 1:1 pixels.
   pub fn size(&self) -> Size {
     Size::new(self.width as f32, self.height as f32)
+  }
+}
+
+/// A texture the app renders itself (a game viewport) on the GPU device it shares with the
+/// backend: drawn with no copy where the backend supports it (`lobo-renderer-gpu`), and as
+/// nothing elsewhere. Only the id and size travel with the draw command; the app hands the
+/// texture for `id` to the backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalImage {
+  pub id: u64,
+  /// Bumped by [`ExternalImage::next_frame`] so a new frame repaints where it is drawn.
+  pub generation: u64,
+  pub width: u32,
+  pub height: u32,
+}
+
+impl ExternalImage {
+  /// A new external image of `width` x `height` texels with a fresh id.
+  pub fn new(width: u32, height: u32) -> Self {
+    let id = NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+    ExternalImage { id, generation: 0, width, height }
+  }
+
+  /// The same image after the app rendered a new frame into it (possibly resized).
+  pub fn next_frame(self, width: u32, height: u32) -> Self {
+    ExternalImage { generation: self.generation + 1, width, height, ..self }
+  }
+}
+
+/// Default byte budget of an [`ImageCache`] (decoded RGBA8 bytes).
+pub const IMAGE_CACHE_BUDGET_BYTES: usize = 64 << 20;
+
+/// What a backend uploaded for each [`ImageData`] (a pixmap, a texture), evicted least recently
+/// used first once the decoded bytes pass a budget. A newer `generation` replaces its entry.
+pub struct ImageCache<T> {
+  entries: HashMap<u64, CachedImage<T>>,
+  bytes: usize,
+  budget: usize,
+  clock: u64,
+}
+
+struct CachedImage<T> {
+  generation: u64,
+  bytes: usize,
+  used: u64,
+  value: T,
+}
+
+impl<T> ImageCache<T> {
+  /// An empty cache that keeps at most `budget_bytes` of decoded images (always at least one).
+  pub fn new(budget_bytes: usize) -> Self {
+    ImageCache { entries: HashMap::new(), bytes: 0, budget: budget_bytes, clock: 0 }
+  }
+
+  /// The cached value for `image`, made with `make` on a miss or a newer generation.
+  pub fn get_or_insert(
+    &mut self,
+    image: &ImageData,
+    make: impl FnOnce(&ImageData) -> Option<T>,
+  ) -> Option<&T> {
+    self.clock += 1;
+    let fresh = self.entries.get(&image.id).is_some_and(|e| e.generation == image.generation);
+    if !fresh {
+      if let Some(old) = self.entries.remove(&image.id) {
+        self.bytes -= old.bytes;
+      }
+      let value = make(image)?;
+      let bytes = image.rgba.len();
+      self.bytes += bytes;
+      let entry = CachedImage { generation: image.generation, bytes, used: 0, value };
+      self.entries.insert(image.id, entry);
+      self.evict_over_budget(image.id);
+    }
+    let entry = self.entries.get_mut(&image.id)?;
+    entry.used = self.clock;
+    Some(&entry.value)
+  }
+
+  /// The cached value for image `id`, if any (does not count as a use).
+  pub fn get(&self, id: u64) -> Option<&T> {
+    self.entries.get(&id).map(|e| &e.value)
+  }
+
+  /// Decoded bytes held now.
+  pub fn bytes(&self) -> usize {
+    self.bytes
+  }
+
+  /// Number of cached images.
+  pub fn len(&self) -> usize {
+    self.entries.len()
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.entries.is_empty()
+  }
+
+  /// Drops every entry (e.g. when the app goes idle).
+  pub fn clear(&mut self) {
+    self.entries.clear();
+    self.bytes = 0;
+  }
+
+  fn evict_over_budget(&mut self, keep: u64) {
+    while self.bytes > self.budget {
+      let oldest = self.entries.iter().filter(|(id, _)| **id != keep).min_by_key(|(_, e)| e.used);
+      let Some((&id, _)) = oldest else { return };
+      if let Some(old) = self.entries.remove(&id) {
+        self.bytes -= old.bytes;
+      }
+    }
   }
 }
 
@@ -282,5 +407,47 @@ pub fn compute_image_layout(src_w: f32, src_h: f32, dst: Rect, fit: ImageFit) ->
       let uv = Rect::new((1.0 - vis_w) * 0.5, (1.0 - vis_h) * 0.5, vis_w, vis_h);
       (draw, uv)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn image(side: u32) -> ImageData {
+    ImageData::new(side, side, vec![0u8; (side * side * 4) as usize]).unwrap()
+  }
+
+  #[test]
+  fn image_cache_replaces_a_streamed_image_in_place() {
+    let mut cache = ImageCache::new(IMAGE_CACHE_BUDGET_BYTES);
+    let mut frame = image(8);
+    let mut uploads = 0;
+    for _ in 0..200 {
+      cache.get_or_insert(&frame, |_| {
+        uploads += 1;
+        Some(())
+      });
+      cache.get_or_insert(&frame, |_| unreachable!("same generation is cached"));
+      frame = frame.next_frame(8, 8, vec![1u8; 256]).unwrap();
+    }
+    assert_eq!((uploads, cache.len(), cache.bytes()), (200, 1, 256));
+  }
+
+  #[test]
+  fn image_cache_evicts_least_recently_used_over_budget() {
+    let mut cache = ImageCache::new(3 * 256);
+    let (a, b, c, d) = (image(8), image(8), image(8), image(8));
+    for img in [&a, &b, &c] {
+      cache.get_or_insert(img, |_| Some(img.id));
+    }
+    cache.get_or_insert(&a, |_| unreachable!());
+    cache.get_or_insert(&d, |_| Some(d.id));
+    assert_eq!(cache.len(), 3);
+    assert!(cache.get(b.id).is_none(), "b was the least recently used");
+    assert!(cache.get(a.id).is_some() && cache.get(d.id).is_some());
+    let big = image(64);
+    assert!(cache.get_or_insert(&big, |_| Some(big.id)).is_some(), "always keeps the newest");
+    assert_eq!(cache.len(), 1);
   }
 }

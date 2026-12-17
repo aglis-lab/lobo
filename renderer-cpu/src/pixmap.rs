@@ -1,11 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use lobo_renderer::{
-  Border, Color, DrawCmd, ImageData, ImageFit, Offset, Rect, Renderer, Size, TextPaint,
-  compute_image_layout,
+  Border, Color, DrawCmd, IMAGE_CACHE_BUDGET_BYTES, ImageCache, ImageData, ImageFit, Offset, Rect,
+  Renderer, Size, TextPaint, compute_image_layout,
 };
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Circle, Join, RoundedRect, Shape, Stroke};
@@ -16,8 +15,6 @@ use vello_cpu::{
 };
 
 use crate::font::TextEngine;
-
-const MAX_CACHED_IMAGES: usize = 128;
 
 #[derive(Clone, Copy)]
 enum ClipKind {
@@ -40,7 +37,7 @@ pub struct PixmapRenderer {
   ctx: RenderContext,
   resources: Resources,
   text: Rc<RefCell<TextEngine>>,
-  images: HashMap<u64, Arc<Pixmap>>,
+  images: ImageCache<Arc<Pixmap>>,
   clips: Vec<ClipKind>,
   opacities: Vec<f32>,
 }
@@ -90,7 +87,7 @@ impl PixmapRenderer {
       ctx: RenderContext::new_with(width, height, settings),
       resources: Resources::new(),
       text,
-      images: HashMap::new(),
+      images: ImageCache::new(IMAGE_CACHE_BUDGET_BYTES),
       clips: Vec::new(),
       opacities: Vec::new(),
     }
@@ -358,6 +355,16 @@ impl PixmapRenderer {
     }
     self.canvas_purged = true;
     self.ctx.reset();
+  }
+
+  /// Drops every cached image pixmap (they are re-made from their `ImageData` on next draw).
+  pub fn release_images(&mut self) {
+    self.images.clear();
+  }
+
+  /// Decoded image bytes held by the image cache.
+  pub fn image_cache_bytes(&self) -> usize {
+    self.images.bytes()
   }
 
   /// Whether the backing RGBA canvas was released by [`Self::release_canvas`].
@@ -684,7 +691,7 @@ fn apply_cmd(
   ctx: &mut RenderContext,
   resources: &mut Resources,
   text_engine: &mut TextEngine,
-  images: &mut HashMap<u64, Arc<Pixmap>>,
+  images: &mut ImageCache<Arc<Pixmap>>,
   cmd: &DrawCmd,
   scale: f32,
   clip_depth: &mut usize,
@@ -789,7 +796,7 @@ fn apply_cmd(
       text_engine.draw_text(ctx, resources, *origin, text, paint, scale);
     }
     DrawCmd::Image { image, rect, fit } => {
-      let Some(pixmap) = cached_image_pixmap(images, image) else {
+      let Some(pixmap) = images.get_or_insert(image, premultiplied_pixmap).cloned() else {
         return;
       };
       let (draw_rect, uv) =
@@ -837,6 +844,8 @@ fn apply_cmd(
         *clip_depth -= 1;
       }
     }
+    // App textures live on a GPU device this backend has no access to.
+    DrawCmd::External { .. } => {}
     DrawCmd::PushOpacity(opacity) => {
       ctx.push_opacity_layer(opacity.clamp(0.0, 1.0));
       *opacity_depth += 1;
@@ -850,20 +859,11 @@ fn apply_cmd(
   }
 }
 
-fn cached_image_pixmap(
-  cache: &mut HashMap<u64, Arc<Pixmap>>,
-  image: &ImageData,
-) -> Option<Arc<Pixmap>> {
-  if let Some(existing) = cache.get(&image.id) {
-    return Some(Arc::clone(existing));
-  }
+fn premultiplied_pixmap(image: &ImageData) -> Option<Arc<Pixmap>> {
   let w = u16::try_from(image.width).ok()?;
   let h = u16::try_from(image.height).ok()?;
   if w == 0 || h == 0 {
     return None;
-  }
-  if cache.len() >= MAX_CACHED_IMAGES {
-    cache.clear();
   }
   let pixels: Vec<PremulRgba8> = image
     .rgba
@@ -892,9 +892,7 @@ fn cached_image_pixmap(
     return None;
   }
   dst.copy_from_slice(&pixels);
-  let pixmap = Arc::new(pm);
-  cache.insert(image.id, Arc::clone(&pixmap));
-  Some(pixmap)
+  Some(Arc::new(pm))
 }
 
 /// SVG path data `d` scaled by `scale` and moved to `origin`; `None` if it doesn't parse.

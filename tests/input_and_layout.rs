@@ -222,7 +222,11 @@ fn single_child_scroll_view_scrolls_tall_content() {
   present_once(&root, &mut scene, &mut backend);
 
   assert_eq!(ctrl.max_scroll_extent(), 800.0);
-  assert!(dispatch_pointer(PointerEvent::Scroll { pos: Offset::new(50.0, 50.0), delta_y: 120.0 }));
+  assert!(dispatch_pointer(PointerEvent::Scroll {
+    pos: Offset::new(50.0, 50.0),
+    delta_x: 0.0,
+    delta_y: 120.0
+  }));
   assert_eq!(ctrl.peek_offset(), 120.0);
 }
 
@@ -489,7 +493,11 @@ fn scroll_controller_animate_to_and_animate_to_index_progress_settle_and_cancel(
   // 2. User wheel scroll cancels an in-flight programmatic animation.
   ctrl.animate_to(0.0, 200.0, Curve::EaseOut);
   assert!(ctrl.is_animating());
-  assert!(dispatch_pointer(PointerEvent::Scroll { pos: Offset::new(100.0, 100.0), delta_y: 50.0 }));
+  assert!(dispatch_pointer(PointerEvent::Scroll {
+    pos: Offset::new(100.0, 100.0),
+    delta_x: 0.0,
+    delta_y: 50.0
+  }));
   assert!(!ctrl.is_animating(), "user scroll must cancel programmatic scroll animation");
   let after_wheel = ctrl.peek_offset();
   assert!((after_wheel - 4050.0).abs() < 0.5);
@@ -617,7 +625,11 @@ fn variable_height_100k_listview_builder_only_renders_needed_items() {
   present_once(&root, &mut scene, &mut backend);
   built.borrow_mut().clear();
   rects.borrow_mut().clear();
-  assert!(dispatch_pointer(PointerEvent::Scroll { pos: Offset::new(100.0, 100.0), delta_y: 10.0 }));
+  assert!(dispatch_pointer(PointerEvent::Scroll {
+    pos: Offset::new(100.0, 100.0),
+    delta_x: 0.0,
+    delta_y: 10.0
+  }));
   present_once(&root, &mut scene, &mut backend);
   assert!(
     built.borrow().is_empty(),
@@ -629,6 +641,7 @@ fn variable_height_100k_listview_builder_only_renders_needed_items() {
   // 5. Scrolling UP into previously unmeasured variable-height items keeps item 1000 anchored.
   assert!(dispatch_pointer(PointerEvent::Scroll {
     pos: Offset::new(100.0, 100.0),
+    delta_x: 0.0,
     delta_y: -30.0
   }));
   present_once(&root, &mut scene, &mut backend);

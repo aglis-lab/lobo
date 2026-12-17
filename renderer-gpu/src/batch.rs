@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use lobo_renderer::{Color, DrawCmd, ImageData, Offset, Rect, Size, compute_image_layout};
+use lobo_renderer::{
+  Color, DrawCmd, ImageData, ImageFit, Offset, Rect, Size, compute_image_layout,
+};
 
 use crate::text::{GlyphQuad, TextEngine};
 
@@ -64,7 +66,15 @@ pub(crate) struct ClipEntry {
 /// Ordered draw slice inside a [`Batch`]: either batched shapes or a single textured image.
 pub(crate) enum DrawSegment {
   Shapes(Range<u32>),
-  Image { image: ImageData, range: Range<u32> },
+  Image {
+    image: ImageData,
+    range: Range<u32>,
+  },
+  /// An app texture (`DrawCmd::External`) by id.
+  External {
+    id: u64,
+    range: Range<u32>,
+  },
 }
 
 /// Vertices and draw segments for one render pass, built from draw commands in order.
@@ -91,6 +101,27 @@ impl Batch {
       text: false,
       clear: None,
     }
+  }
+
+  /// Pushes the quad of a `width` x `height` texture fitted into `rect`; `false` if empty.
+  fn image_quad(&mut self, width: u32, height: u32, rect: Rect, fit: ImageFit) -> bool {
+    let (draw_rect, uv_rect) = compute_image_layout(width as f32, height as f32, rect, fit);
+    if draw_rect.is_empty() || uv_rect.is_empty() {
+      return false;
+    }
+    let s = self.scale;
+    let op = self.current_opacity();
+    let v = Vertex { color: [1.0, 1.0, 1.0, op], ..self.vertex(Color::WHITE, IMAGE_QUAD) };
+    let pos =
+      corners([draw_rect.x * s, draw_rect.y * s, draw_rect.right() * s, draw_rect.bottom() * s]);
+    let uv = [
+      [uv_rect.x, uv_rect.y],
+      [uv_rect.right(), uv_rect.y],
+      [uv_rect.right(), uv_rect.bottom()],
+      [uv_rect.x, uv_rect.bottom()],
+    ];
+    push_quad(&mut self.verts, v, pos, uv);
+    true
   }
 
   fn current_opacity(&self) -> f32 {
@@ -234,30 +265,16 @@ impl Batch {
         self.record_shapes(start);
       }
       DrawCmd::Image { image, rect, fit } => {
-        let (draw_rect, uv_rect) =
-          compute_image_layout(image.width as f32, image.height as f32, *rect, *fit);
-        if draw_rect.is_empty() || uv_rect.is_empty() {
-          return;
+        if self.image_quad(image.width, image.height, *rect, *fit) {
+          let range = start as u32..self.verts.len() as u32;
+          self.segments.push(DrawSegment::Image { image: image.clone(), range });
         }
-        let op = self.current_opacity();
-        let v = Vertex { color: [1.0, 1.0, 1.0, op], ..self.vertex(Color::WHITE, IMAGE_QUAD) };
-        let pos = corners([
-          draw_rect.x * s,
-          draw_rect.y * s,
-          draw_rect.right() * s,
-          draw_rect.bottom() * s,
-        ]);
-        let uv = [
-          [uv_rect.x, uv_rect.y],
-          [uv_rect.right(), uv_rect.y],
-          [uv_rect.right(), uv_rect.bottom()],
-          [uv_rect.x, uv_rect.bottom()],
-        ];
-        push_quad(&mut self.verts, v, pos, uv);
-        let end = self.verts.len();
-        self
-          .segments
-          .push(DrawSegment::Image { image: image.clone(), range: start as u32..end as u32 });
+      }
+      DrawCmd::External { image, rect, fit } => {
+        if self.image_quad(image.width, image.height, *rect, *fit) {
+          let range = start as u32..self.verts.len() as u32;
+          self.segments.push(DrawSegment::External { id: image.id, range });
+        }
       }
       DrawCmd::PushClip(rect) => {
         let clip = self.clips.last().map_or(*rect, |c| c.rect.intersect(rect));

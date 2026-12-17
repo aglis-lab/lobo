@@ -501,3 +501,20 @@ fn os_window_floats_keep_their_screen_rect_through_json() {
   assert_eq!(back.areas["main"].floating[0].host, FloatHost::OsWindow { monitor_hint: Some(1) });
   assert_eq!(back.areas["main"].floating[0].rect, screen);
 }
+
+#[test]
+fn is_visible_is_the_shown_tab_unless_another_panel_is_maximized() {
+  let mut l = DockLayout::new();
+  let left = l.tabs(["scene", "game"]);
+  let right = l.tabs(["inspector"]);
+  let root = l
+    .split(Axis::Horizontal, [(left, ChildSize::Fraction(0.7)), (right, ChildSize::Fraction(0.3))]);
+  l.set_area("main", root);
+  let shown = |l: &DockLayout| ["scene", "game", "inspector"].map(|n| l.is_visible(&p(n)));
+  assert_eq!(shown(&l), [true, false, true]);
+  l.activate(&p("game"));
+  assert_eq!(shown(&l), [false, true, true]);
+  l.toggle_maximize(&p("inspector"));
+  assert_eq!(shown(&l), [false, false, true]);
+  assert!(!l.is_visible(&p("missing")));
+}

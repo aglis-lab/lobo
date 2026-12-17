@@ -423,6 +423,20 @@ impl DockLayout {
     })
   }
 
+  /// Whether `panel` is on screen: the shown tab of its group, and not hidden behind another
+  /// panel maximized in its area.
+  pub fn is_visible(&self, panel: &PanelId) -> bool {
+    let Some(loc) = self.find(panel) else { return false };
+    let Some(DockNode::Tabs { active, .. }) = self.node(loc.node) else { return false };
+    if *active != loc.index {
+      return false;
+    }
+    match (&loc.floating, self.areas.get(&loc.area).and_then(|t| t.maximized.as_ref())) {
+      (None, Some(max)) => self.find(max).is_some_and(|m| m.node == loc.node),
+      _ => true,
+    }
+  }
+
   /// Every panel in the layout.
   pub fn panels(&self) -> impl Iterator<Item = &PanelId> {
     let mut out = Vec::new();

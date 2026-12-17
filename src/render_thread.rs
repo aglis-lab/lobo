@@ -47,7 +47,7 @@ enum SurfaceInitKind {
     /// The GPU renderer, built on the main thread: on macOS winit only hands out the
     /// window handle (which wgpu needs for its surface) there.
     #[cfg(feature = "gpu")]
-    gpu: Result<lobo_renderer_gpu::GpuRenderer, String>,
+    gpu: Result<Box<lobo_renderer_gpu::GpuRenderer>, String>,
     #[cfg(all(feature = "cpu", target_os = "macos"))]
     mac_presenter: Option<MacPresenter>,
   },
@@ -72,6 +72,7 @@ impl SurfaceInit {
       logical_height,
       scale,
     )
+    .map(Box::new)
     .map_err(|e| e.to_string());
     // The presenter replaces the view's layer, so attach it only when the GPU did not take it.
     #[cfg(all(feature = "cpu", target_os = "macos"))]
@@ -536,7 +537,7 @@ impl RenderBackend {
               let perf_renderer =
                 renderer.overlay(PERF_OVERLAY_SIZE.width, PERF_OVERLAY_SIZE.height);
               Ok(RenderBackend::Gpu(Box::new(GpuState {
-                renderer,
+                renderer: *renderer,
                 #[cfg(debug_assertions)]
                 perf_renderer,
               })))
@@ -747,6 +748,7 @@ impl CpuState {
   }
 
   fn trim_idle(&mut self) {
+    self.renderer.release_images();
     #[cfg(target_os = "macos")]
     if let Some(presenter) = &mut self.presenter {
       let w = usize::from(self.renderer.width());

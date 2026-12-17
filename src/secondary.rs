@@ -8,15 +8,13 @@ use lobo::{
   RenderTimings, Size, ValueChanged, WindowRequest,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{
-  ElementState, Ime as WinitIme, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
-};
+use winit::event::{ElementState, Ime as WinitIme, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::Window;
 
 use crate::render_thread::{RenderThread, SurfaceInit};
-use crate::runner::{UserEvent, map_cursor_icon, map_winit_key};
+use crate::runner::{UserEvent, map_cursor_icon, map_raw_key, map_winit_key, scroll_deltas};
 
 pub(crate) struct Secondary {
   /// The request's id.
@@ -190,11 +188,12 @@ impl Secondary {
         })
       }
       WindowEvent::MouseWheel { delta, .. } => {
-        let delta_y = match delta {
-          MouseScrollDelta::LineDelta(_, y) => -y * 36.0,
-          MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / self.engine.scale(),
-        };
-        self.engine.dispatch_pointer(PointerEvent::Scroll { pos: self.cursor_pos, delta_y })
+        let (delta_x, delta_y) = scroll_deltas(*delta, self.engine.scale());
+        self.engine.dispatch_pointer(PointerEvent::Scroll {
+          pos: self.cursor_pos,
+          delta_x,
+          delta_y,
+        })
       }
       WindowEvent::Touch(touch) => {
         let id = PointerId(touch.id);
@@ -212,13 +211,14 @@ impl Secondary {
         WinitIme::Commit(s) => ImeEvent::Commit(s),
         WinitIme::Disabled => ImeEvent::Disabled,
       }),
-      WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+      WindowEvent::KeyboardInput { event, .. } => {
+        let used = self.engine.dispatch_raw(&map_raw_key(event, modifiers));
         match map_winit_key(event, modifiers) {
-          Some(key) => {
+          Some(key) if !used && event.state == ElementState::Pressed => {
             self.engine.dispatch_key(&key);
             true
           }
-          None => false,
+          _ => used,
         }
       }
       WindowEvent::RedrawRequested => {

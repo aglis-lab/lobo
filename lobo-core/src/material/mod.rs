@@ -4,6 +4,7 @@
 
 mod actions;
 mod chips;
+mod color_picker;
 mod common;
 mod communication;
 mod containment;
@@ -18,6 +19,7 @@ mod text_field;
 
 pub use actions::*;
 pub use chips::*;
+pub use color_picker::*;
 pub(crate) use common::focus_on_open;
 pub use common::{Callback, DefaultTextStyle, ValueChanged};
 pub use communication::*;

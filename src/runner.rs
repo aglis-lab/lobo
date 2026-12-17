@@ -11,8 +11,9 @@ use std::time::Duration;
 use web_time::Instant;
 
 use lobo::{
-  CursorIcon, Engine, EventKey, HD_720, ImeEvent, ImeRequest, Modifiers, Offset, PointerButton,
-  PointerEvent, PointerId, Size, Widget, current_app_title, current_window_size, keys,
+  CursorIcon, Engine, EventKey, HD_720, ImeEvent, ImeRequest, KeyInput, Modifiers, Offset,
+  PointerButton, PointerEvent, PointerId, RawInput, Size, Widget, current_app_title,
+  current_window_size, keys,
 };
 #[cfg(debug_assertions)]
 use lobo::{is_show_damage_enabled, toggle_perf_monitor_override, toggle_show_damage_override};
@@ -24,11 +25,14 @@ use softbuffer::{Context as SbContext, Surface as SbSurface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{
-  ElementState, Ime as WinitIme, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+  DeviceEvent, DeviceId, ElementState, Ime as WinitIme, KeyEvent, MouseButton, MouseScrollDelta,
+  TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon as WinitCursor, Theme as WinitTheme, Window, WindowId};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::{
+  CursorGrabMode, CursorIcon as WinitCursor, Theme as WinitTheme, Window, WindowId,
+};
 
 use crate::desktop_a11y::DesktopAccessibilityAdapter;
 use crate::render_thread::{RenderThread, SurfaceInit};
@@ -108,6 +112,7 @@ struct WindowHost {
   modifiers: ModifiersState,
   last_title: String,
   last_cursor: CursorIcon,
+  pointer_locked: bool,
   last_ime: Option<ImeRequest>,
   last_show_overlay: bool,
   a11y: DesktopAccessibilityAdapter,
@@ -141,6 +146,7 @@ impl WindowHost {
       modifiers: ModifiersState::empty(),
       last_title: String::new(),
       last_cursor: CursorIcon::Default,
+      pointer_locked: false,
       last_ime: None,
       last_show_overlay: false,
       a11y: DesktopAccessibilityAdapter::new(),
@@ -567,12 +573,9 @@ impl ApplicationHandler<UserEvent> for WindowHost {
         }
       }
       WindowEvent::MouseWheel { delta, .. } => {
-        let scale = self.engine.scale();
-        let delta_y = match delta {
-          MouseScrollDelta::LineDelta(_, y) => -y * 36.0,
-          MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
-        };
-        if self.engine.dispatch_pointer(PointerEvent::Scroll { pos: self.cursor_pos, delta_y })
+        let (delta_x, delta_y) = scroll_deltas(delta, self.engine.scale());
+        let pos = self.cursor_pos;
+        if self.engine.dispatch_pointer(PointerEvent::Scroll { pos, delta_x, delta_y })
           && let Some(window) = &self.window
         {
           window.request_redraw();
@@ -606,7 +609,20 @@ impl ApplicationHandler<UserEvent> for WindowHost {
           window.request_redraw();
         }
       }
-      WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+      WindowEvent::Focused(false) if self.pointer_locked => {
+        self.engine.release_pointer_lock();
+        if let Some(window) = &self.window {
+          window.request_redraw();
+        }
+      }
+      WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+        if self.engine.dispatch_raw(&map_raw_key(&event, self.modifiers))
+          && let Some(window) = &self.window
+        {
+          window.request_redraw();
+        }
+      }
+      WindowEvent::KeyboardInput { event, .. } => {
         if is_quit(&event, self.modifiers) {
           if self.engine.request_close() {
             event_loop.exit();
@@ -633,11 +649,12 @@ impl ApplicationHandler<UserEvent> for WindowHost {
           }
           return;
         }
-        if let Some(key) = map_winit_key(&event, self.modifiers) {
+        let used = self.engine.dispatch_raw(&map_raw_key(&event, self.modifiers));
+        if !used && let Some(key) = map_winit_key(&event, self.modifiers) {
           self.engine.dispatch_key(&key);
-          if let Some(window) = &self.window {
-            window.request_redraw();
-          }
+        }
+        if let Some(window) = &self.window {
+          window.request_redraw();
         }
       }
       WindowEvent::RedrawRequested => {
@@ -676,6 +693,10 @@ impl ApplicationHandler<UserEvent> for WindowHost {
             window.set_cursor(map_cursor_icon(tick.cursor));
             self.last_cursor = tick.cursor;
           }
+          if tick.pointer_locked != self.pointer_locked {
+            self.pointer_locked = tick.pointer_locked;
+            set_pointer_lock(window, tick.pointer_locked);
+          }
           if tick.ime != self.last_ime {
             let allowed = tick.ime.is_some_and(|r| r.enabled);
             let prev_allowed = self.last_ime.is_some_and(|r| r.enabled);
@@ -713,6 +734,16 @@ impl ApplicationHandler<UserEvent> for WindowHost {
         }
       }
       _ => {}
+    }
+  }
+
+  fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+      && self.pointer_locked
+      && self.engine.dispatch_raw(&RawInput::MouseMotion { dx: dx as f32, dy: dy as f32 })
+      && let Some(window) = &self.window
+    {
+      window.request_redraw();
     }
   }
 
@@ -848,4 +879,51 @@ pub(crate) fn map_winit_key(event: &KeyEvent, mods: ModifiersState) -> Option<Ev
     _ => return None,
   };
   Some(EventKey::with_modifiers(ch, m))
+}
+
+/// A wheel / trackpad delta in logical pixels, positive = scroll right / down (36 px a line).
+pub(crate) fn scroll_deltas(delta: MouseScrollDelta, scale: f32) -> (f32, f32) {
+  match delta {
+    MouseScrollDelta::LineDelta(x, y) => (-x * 36.0, -y * 36.0),
+    MouseScrollDelta::PixelDelta(p) => (-(p.x as f32) / scale, -(p.y as f32) / scale),
+  }
+}
+
+/// A key press or release as a [`RawInput::Key`], with its W3C `code` name.
+pub(crate) fn map_raw_key(event: &KeyEvent, mods: ModifiersState) -> RawInput {
+  let typed = map_winit_key(event, mods);
+  RawInput::Key(KeyInput {
+    code: key_code_name(event.physical_key),
+    key: typed.as_ref().map(|k| k.key),
+    pressed: event.state == ElementState::Pressed,
+    repeat: event.repeat,
+    modifiers: typed.map_or(Modifiers::NONE, |k| k.modifiers),
+  })
+}
+
+/// winit's `KeyCode` names are the W3C `KeyboardEvent.code` names (`KeyW`, `ShiftLeft`).
+/// Each distinct name is leaked once (a keyboard has a few hundred), so it can be `'static`.
+fn key_code_name(key: PhysicalKey) -> &'static str {
+  thread_local! {
+    static NAMES: std::cell::RefCell<std::collections::HashMap<PhysicalKey, &'static str>> =
+      Default::default();
+  }
+  NAMES.with(|names| {
+    *names.borrow_mut().entry(key).or_insert_with(|| match key {
+      PhysicalKey::Code(code) => Box::leak(format!("{code:?}").into_boxed_str()),
+      PhysicalKey::Unidentified(_) => "Unidentified",
+    })
+  })
+}
+
+/// Hides and holds the cursor in place (or confines it where locking is unsupported).
+fn set_pointer_lock(window: &Window, locked: bool) {
+  if locked {
+    let _ = window
+      .set_cursor_grab(CursorGrabMode::Locked)
+      .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+  } else {
+    let _ = window.set_cursor_grab(CursorGrabMode::None);
+  }
+  window.set_cursor_visible(!locked);
 }

@@ -585,6 +585,7 @@ impl Node {
     if manage_focus {
       focus::begin_frame();
       pointer::begin_frame();
+      crate::raw_input::begin_frame();
       text_edit::begin_ime_frame();
       app::begin_hover_cursor_frame();
       crate::drag::begin_frame();
@@ -636,6 +637,7 @@ impl Node {
 
     focus::begin_frame();
     pointer::begin_frame();
+    crate::raw_input::begin_frame();
     text_edit::begin_ime_frame();
     app::begin_hover_cursor_frame();
     crate::drag::begin_frame();

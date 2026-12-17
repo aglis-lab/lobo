@@ -664,6 +664,7 @@ mod tests {
       format: wgpu::TextureFormat::R8Unorm,
       usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
       view_formats: &[],
+      texture_binding_view_dimension: None,
     });
     let mut engine = TextEngine::new();
     quads(&mut engine, "Hi", &paint());

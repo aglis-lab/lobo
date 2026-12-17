@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::error::Error;
 
 use lobo_renderer::{
-  Border, Color, DrawCmd, ImageData, ImageFit, Offset, Rect, Renderer, Size, TextPaint,
+  Border, Color, DrawCmd, ExternalImage, IMAGE_CACHE_BUDGET_BYTES, ImageCache, ImageData, ImageFit,
+  Offset, Rect, Renderer, Size, TextPaint,
 };
 use wgpu::CurrentSurfaceTexture;
 
@@ -12,7 +13,6 @@ use crate::text::TextEngine;
 
 /// Canvas texels are the trait's sRGB-encoded colours, premultiplied, stored as is.
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const MAX_CACHED_IMAGES: usize = 128;
 
 /// `wgpu` renderer drawing into a persistent canvas texture.
 ///
@@ -27,7 +27,9 @@ pub struct GpuRenderer {
   atlas: wgpu::Texture,
   color_atlas: wgpu::Texture,
   shape_bind: wgpu::BindGroup,
-  images: HashMap<u64, (wgpu::Texture, wgpu::BindGroup)>,
+  images: ImageCache<(wgpu::Texture, wgpu::BindGroup)>,
+  /// Bind groups of the app textures drawn so far, by `ExternalImage` id.
+  external: HashMap<u64, (wgpu::Texture, wgpu::BindGroup)>,
   vertices: wgpu::Buffer,
   text: RefCell<TextEngine>,
   pending: Batch,
@@ -39,7 +41,8 @@ pub struct GpuRenderer {
 }
 
 impl GpuRenderer {
-  /// Synchronously creates a renderer presenting to `target` (native platforms).
+  /// Synchronously creates a renderer presenting to `target` (native platforms), on the
+  /// [`share_gpu`](crate::share_gpu) device if there is one.
   #[cfg(not(target_arch = "wasm32"))]
   pub fn for_window(
     target: impl Into<wgpu::SurfaceTarget<'static>>,
@@ -57,21 +60,29 @@ impl GpuRenderer {
     logical_height: f32,
     scale: f32,
   ) -> Result<Self, Box<dyn Error>> {
-    let instance = wgpu::Instance::default();
+    let shared = crate::shared::shared_gpu();
+    let instance = shared.as_ref().map_or_else(wgpu::Instance::default, |s| s.instance.clone());
     let surface = instance.create_surface(target)?;
-    let adapter = instance
-      .request_adapter(&wgpu::RequestAdapterOptions {
-        compatible_surface: Some(&surface),
-        ..Default::default()
-      })
-      .await?;
-    let mut r =
-      GpuRenderer::new(Gpu::new_async(&adapter).await?, logical_width, logical_height, scale);
+    let (adapter, gpu) = match shared {
+      Some(s) => (s.adapter, Gpu::with_device(s.device, s.queue)),
+      None => {
+        let adapter = instance
+          .request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+          })
+          .await?;
+        let gpu = Gpu::new_async(&adapter).await?;
+        (adapter, gpu)
+      }
+    };
+    let mut r = GpuRenderer::new(gpu, logical_width, logical_height, scale);
     r.window = Some(Window::new(&r.gpu, &adapter, surface, r.width, r.height)?);
     Ok(r)
   }
 
-  /// Synchronously creates an offscreen renderer (tests, PNG export on native).
+  /// Synchronously creates an offscreen renderer (tests, PNG export on native), on the
+  /// [`share_gpu`](crate::share_gpu) device if there is one.
   #[cfg(not(target_arch = "wasm32"))]
   pub fn headless(
     logical_width: f32,
@@ -87,9 +98,14 @@ impl GpuRenderer {
     logical_height: f32,
     scale: f32,
   ) -> Result<Self, Box<dyn Error>> {
-    let instance = wgpu::Instance::default();
-    let adapter = instance.request_adapter(&Default::default()).await?;
-    Ok(GpuRenderer::new(Gpu::new_async(&adapter).await?, logical_width, logical_height, scale))
+    let gpu = match crate::shared::shared_gpu() {
+      Some(s) => Gpu::with_device(s.device, s.queue),
+      None => {
+        let instance = wgpu::Instance::default();
+        Gpu::new_async(&instance.request_adapter(&Default::default()).await?).await?
+      }
+    };
+    Ok(GpuRenderer::new(gpu, logical_width, logical_height, scale))
   }
 
   /// Creates an offscreen renderer on the same device and scale, for an overlay that
@@ -124,6 +140,7 @@ impl GpuRenderer {
       format: wgpu::TextureFormat::R8Unorm,
       usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
       view_formats: &[],
+      texture_binding_view_dimension: None,
     });
     let color_atlas = device.create_texture(&wgpu::TextureDescriptor {
       label: Some("lobo color glyph atlas"),
@@ -138,6 +155,7 @@ impl GpuRenderer {
       format: CANVAS_FORMAT,
       usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
       view_formats: &[],
+      texture_binding_view_dimension: None,
     });
     let shape_bind = gpu.shape_bind_group(&atlas, &color_atlas, &size_uniform);
     let vertices = vertex_buffer(device, 1024 * size_of::<Vertex>() as u64);
@@ -150,7 +168,8 @@ impl GpuRenderer {
       atlas,
       color_atlas,
       shape_bind,
-      images: HashMap::new(),
+      images: ImageCache::new(IMAGE_CACHE_BUDGET_BYTES),
+      external: HashMap::new(),
       vertices,
       text: RefCell::new(TextEngine::new()),
       pending: Batch::new(scale, logical),
@@ -284,62 +303,38 @@ impl GpuRenderer {
   }
 
   fn ensure_image_cached(&mut self, image: &ImageData) {
-    if self.images.contains_key(&image.id) {
+    let (gpu, color_atlas, size_uniform) = (&self.gpu, &self.color_atlas, &self.size_uniform);
+    self.images.get_or_insert(image, |image| {
+      let tex = upload_image(gpu, image);
+      let bind = gpu.shape_bind_group(&tex, color_atlas, size_uniform);
+      Some((tex, bind))
+    });
+  }
+
+  /// Makes (or keeps) the bind group of app texture `id`, as `set_external_texture` left it.
+  fn bind_external(&mut self, id: u64) {
+    let Some(tex) = crate::shared::external_texture(id) else {
+      self.external.remove(&id);
+      return;
+    };
+    if self.external.get(&id).is_some_and(|(t, _)| *t == tex) {
       return;
     }
-    if self.images.len() >= MAX_CACHED_IMAGES {
-      self.images.clear();
-    }
-    let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-      label: Some("lobo image"),
-      size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
-      mip_level_count: 1,
-      sample_count: 1,
-      dimension: wgpu::TextureDimension::D2,
-      format: CANVAS_FORMAT,
-      usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-      view_formats: &[],
+    let view = tex.create_view(&wgpu::TextureViewDescriptor {
+      format: Some(tex.format().remove_srgb_suffix()),
+      ..Default::default()
     });
-    let mut premul_bytes = Vec::with_capacity(image.rgba.len());
-    for &[r, g, b, a] in image.rgba.as_chunks::<4>().0 {
-      if a == 255 {
-        premul_bytes.extend_from_slice(&[r, g, b, 255]);
-      } else if a == 0 {
-        premul_bytes.extend_from_slice(&[0, 0, 0, 0]);
-      } else {
-        let af = u16::from(a);
-        premul_bytes.extend_from_slice(&[
-          ((u16::from(r) * af + 127) / 255) as u8,
-          ((u16::from(g) * af + 127) / 255) as u8,
-          ((u16::from(b) * af + 127) / 255) as u8,
-          a,
-        ]);
-      }
-    }
-    self.gpu.queue.write_texture(
-      wgpu::TexelCopyTextureInfo {
-        texture: &tex,
-        mip_level: 0,
-        origin: wgpu::Origin3d::ZERO,
-        aspect: wgpu::TextureAspect::All,
-      },
-      &premul_bytes,
-      wgpu::TexelCopyBufferLayout {
-        offset: 0,
-        bytes_per_row: Some(image.width * 4),
-        rows_per_image: None,
-      },
-      wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
-    );
-    let bind = self.gpu.shape_bind_group(&tex, &self.color_atlas, &self.size_uniform);
-    self.images.insert(image.id, (tex, bind));
+    let bind = self.gpu.shape_bind_group_view(&view, &self.color_atlas, &self.size_uniform);
+    self.external.insert(id, (tex, bind));
   }
 
   fn render(&mut self, batch: &Batch, damage: Option<[u32; 4]>) {
     // Upload any referenced images before creating the render pass.
     for seg in &batch.segments {
-      if let DrawSegment::Image { image, .. } = seg {
-        self.ensure_image_cached(image);
+      match seg {
+        DrawSegment::Image { image, .. } => self.ensure_image_cached(image),
+        DrawSegment::External { id, .. } => self.bind_external(*id),
+        DrawSegment::Shapes(_) => {}
       }
     }
     let gpu = &self.gpu;
@@ -392,7 +387,13 @@ impl GpuRenderer {
               pass.draw(base + range.start..base + range.end, 0..1);
             }
             DrawSegment::Image { image, range } => {
-              if let Some((_, bind)) = self.images.get(&image.id) {
+              if let Some((_, bind)) = self.images.get(image.id) {
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(base + range.start..base + range.end, 0..1);
+              }
+            }
+            DrawSegment::External { id, range } => {
+              if let Some((_, bind)) = self.external.get(id) {
                 pass.set_bind_group(0, bind, &[]);
                 pass.draw(base + range.start..base + range.end, 0..1);
               }
@@ -464,6 +465,10 @@ impl Renderer for GpuRenderer {
     self.queue_cmd(DrawCmd::Image { image: image.clone(), rect, fit });
   }
 
+  fn draw_external(&mut self, image: &ExternalImage, rect: Rect, fit: ImageFit) {
+    self.queue_cmd(DrawCmd::External { image: *image, rect, fit });
+  }
+
   fn push_clip(&mut self, rect: Rect) {
     self.queue_cmd(DrawCmd::PushClip(rect));
   }
@@ -530,6 +535,11 @@ impl Gpu {
         ..Default::default()
       })
       .await?;
+    Ok(Gpu::with_device(device, queue))
+  }
+
+  /// Lobo's pipelines on a device made elsewhere (by `new_async`, or the app's).
+  fn with_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
     let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
       binding,
@@ -585,7 +595,7 @@ impl Gpu {
     };
     let blend = shape(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
     let replace = shape(None);
-    Ok(Gpu {
+    Gpu {
       device,
       queue,
       shader,
@@ -595,7 +605,7 @@ impl Gpu {
       linear_sampler,
       blend,
       replace,
-    })
+    }
   }
 
   fn shape_bind_group(
@@ -604,16 +614,21 @@ impl Gpu {
     color_atlas: &wgpu::Texture,
     size_uniform: &wgpu::Buffer,
   ) -> wgpu::BindGroup {
+    let view = primary_tex.create_view(&Default::default());
+    self.shape_bind_group_view(&view, color_atlas, size_uniform)
+  }
+
+  fn shape_bind_group_view(
+    &self,
+    primary: &wgpu::TextureView,
+    color_atlas: &wgpu::Texture,
+    size_uniform: &wgpu::Buffer,
+  ) -> wgpu::BindGroup {
     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("lobo shapes"),
       layout: &self.shape_layout,
       entries: &[
-        wgpu::BindGroupEntry {
-          binding: 0,
-          resource: wgpu::BindingResource::TextureView(
-            &primary_tex.create_view(&Default::default()),
-          ),
-        },
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(primary) },
         wgpu::BindGroupEntry {
           binding: 1,
           resource: wgpu::BindingResource::Sampler(&self.sampler),
@@ -645,6 +660,7 @@ impl Gpu {
         | wgpu::TextureUsages::TEXTURE_BINDING
         | wgpu::TextureUsages::COPY_SRC,
       view_formats: &[],
+      texture_binding_view_dimension: None,
     });
     let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("lobo canvas"),
@@ -738,7 +754,8 @@ struct Blit {
 
 impl Blit {
   fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
-    let constants = [("SRGB_TARGET", if format.is_srgb() { 1.0 } else { 0.0 })];
+    let constants =
+      [("SRGB_TARGET", if format.remove_srgb_suffix() != format { 1.0 } else { 0.0 })];
     let blit = |blend| {
       let target = wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL };
       pipeline(&gpu.device, &gpu.shader, &gpu.blit_layout, "blit", &[], target, &constants)
@@ -820,6 +837,53 @@ fn physical_size(logical_width: f32, logical_height: f32, scale: f32, max: u32) 
   (w, h)
 }
 
+/// A texture holding `image`, premultiplied.
+fn upload_image(gpu: &Gpu, image: &ImageData) -> wgpu::Texture {
+  let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    label: Some("lobo image"),
+    size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+    mip_level_count: 1,
+    sample_count: 1,
+    dimension: wgpu::TextureDimension::D2,
+    format: CANVAS_FORMAT,
+    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    view_formats: &[],
+    texture_binding_view_dimension: None,
+  });
+  let mut premul_bytes = Vec::with_capacity(image.rgba.len());
+  for &[r, g, b, a] in image.rgba.as_chunks::<4>().0 {
+    if a == 255 {
+      premul_bytes.extend_from_slice(&[r, g, b, 255]);
+    } else if a == 0 {
+      premul_bytes.extend_from_slice(&[0, 0, 0, 0]);
+    } else {
+      let af = u16::from(a);
+      premul_bytes.extend_from_slice(&[
+        ((u16::from(r) * af + 127) / 255) as u8,
+        ((u16::from(g) * af + 127) / 255) as u8,
+        ((u16::from(b) * af + 127) / 255) as u8,
+        a,
+      ]);
+    }
+  }
+  gpu.queue.write_texture(
+    wgpu::TexelCopyTextureInfo {
+      texture: &tex,
+      mip_level: 0,
+      origin: wgpu::Origin3d::ZERO,
+      aspect: wgpu::TextureAspect::All,
+    },
+    &premul_bytes,
+    wgpu::TexelCopyBufferLayout {
+      offset: 0,
+      bytes_per_row: Some(image.width * 4),
+      rows_per_image: None,
+    },
+    wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+  );
+  tex
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
   use super::*;
@@ -840,6 +904,7 @@ mod tests {
       format,
       usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
       view_formats: &[],
+      texture_binding_view_dimension: None,
     });
     let blit = Blit::new(&r.gpu, format);
     r.composite(

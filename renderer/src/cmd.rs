@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Border, Color, ImageData, ImageFit, Offset, Rect, Renderer, TextPaint};
+use crate::{Border, Color, ExternalImage, ImageData, ImageFit, Offset, Rect, Renderer, TextPaint};
 
 /// Stable identifier of one retained layer in a [`Scene`](crate::Scene).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +20,7 @@ pub enum DrawCmd {
   StrokePath { d: Arc<str>, origin: Offset, scale: f32, border: Border },
   Text { origin: Offset, text: Arc<str>, paint: TextPaint },
   Image { image: ImageData, rect: Rect, fit: ImageFit },
+  External { image: ExternalImage, rect: Rect, fit: ImageFit },
   PushClip(Rect),
   PushClipRRect { rect: Rect, radius: f32 },
   PopClip,
@@ -46,6 +47,7 @@ impl DrawCmd {
       }
       DrawCmd::Text { origin, text, paint } => r.draw_text(*origin, text, paint),
       DrawCmd::Image { image, rect, fit } => r.draw_image(image, *rect, *fit),
+      DrawCmd::External { image, rect, fit } => r.draw_external(image, *rect, *fit),
       DrawCmd::PushClip(rect) => r.push_clip(*rect),
       DrawCmd::PushClipRRect { rect, radius } => r.push_clip_rrect(*rect, *radius),
       DrawCmd::PopClip => r.pop_clip(),

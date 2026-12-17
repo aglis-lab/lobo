@@ -250,8 +250,11 @@ fn rapid_scroll_and_pointer_interaction_stays_responsive_across_threads() {
   for step in 0..40 {
     let _ = engine
       .dispatch_pointer(PointerEvent::Move(Offset::new(400.0, 200.0 + (step % 5) as f32 * 40.0)));
-    let _ = engine
-      .dispatch_pointer(PointerEvent::Scroll { pos: Offset::new(400.0, 360.0), delta_y: 85.0 });
+    let _ = engine.dispatch_pointer(PointerEvent::Scroll {
+      pos: Offset::new(400.0, 360.0),
+      delta_x: 0.0,
+      delta_y: 85.0,
+    });
     if step % 10 == 0 {
       ctrl.jump_to_index(step * 1_000, ScrollAlignment::Start);
     }

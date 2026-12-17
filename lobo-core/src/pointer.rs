@@ -54,9 +54,11 @@ pub enum PointerEvent {
     pos: Offset,
     button: PointerButton,
   },
-  /// Vertical scroll delta in logical pixels (positive = scroll down).
+  /// Scroll deltas in logical pixels (positive `delta_y` = scroll down, positive `delta_x` =
+  /// scroll right). A plain mouse wheel sends `delta_x: 0.0`.
   Scroll {
     pos: Offset,
+    delta_x: f32,
     delta_y: f32,
   },
   Leave,
@@ -204,6 +206,9 @@ pub(crate) struct PointerState {
   pressed_focus: Option<String>,
   /// Currently captured custom region id (while primary mouse button is held down).
   captured_region: Option<u64>,
+  /// The region that took a secondary or middle press: it gets moves and that button's
+  /// release until the button goes up, even outside its rect or the window.
+  button_capture: Option<(PointerButton, u64)>,
   /// Active simultaneous touches keyed by `PointerId`.
   touches: HashMap<PointerId, ActiveTouch>,
   /// Last known pointer position in logical pixels.
@@ -211,6 +216,13 @@ pub(crate) struct PointerState {
   /// Where the primary button went down on a `DragRole::Yields` region, until the
   /// press turns into a drag or ends.
   press_origin: Option<Offset>,
+}
+
+impl PointerState {
+  /// The region holding the pointer: the primary press's, else a secondary / middle one's.
+  fn captured_id(&self) -> Option<u64> {
+    self.captured_region.or(self.button_capture.map(|(_, id)| id))
+  }
 }
 
 thread_local! {
@@ -288,7 +300,7 @@ pub fn dispatch_pointer(event: PointerEvent) -> bool {
     PointerEvent::Move(pos) => handle_move(pos),
     PointerEvent::Down { pos, button } => handle_down(pos, button),
     PointerEvent::Up { pos, button } => handle_up(pos, button),
-    PointerEvent::Scroll { pos, delta_y } => handle_scroll(pos, delta_y),
+    PointerEvent::Scroll { .. } => handle_scroll(event),
     PointerEvent::Leave => handle_leave(),
     PointerEvent::TouchDown { id, pos } => handle_touch_down(id, pos),
     PointerEvent::TouchMove { id, pos } => handle_touch_move(id, pos),
@@ -319,7 +331,7 @@ fn find_region(id: u64) -> Option<PointerRegion> {
 pub(crate) fn region_cursor() -> Option<CursorIcon> {
   STATE.with(|s| {
     let st = s.borrow();
-    if let Some(id) = st.captured_region {
+    if let Some(id) = st.captured_id() {
       return st.regions.iter().rev().find(|r| r.id == id).and_then(|r| r.cursor);
     }
     let pos = st.last_pos?;
@@ -373,7 +385,7 @@ fn handle_move(pos: Offset) -> bool {
   let captured = STATE.with(|s| {
     let mut st = s.borrow_mut();
     st.last_pos = Some(pos);
-    let cap_id = st.captured_region?;
+    let cap_id = st.captured_id()?;
     st.regions.iter().rev().find(|r| r.id == cap_id).cloned()
   });
 
@@ -484,9 +496,37 @@ fn handle_up(pos: Offset, button: PointerButton) -> bool {
   false
 }
 
-/// Middle / secondary presses and releases go to the topmost region under the pointer
-/// that handles them, without capture or focus changes.
+/// A middle / secondary press goes to the topmost region under the pointer that handles it,
+/// without focus changes; that region captures the pointer until the button is released.
 fn deliver_other_button(event: PointerEvent, pos: Offset) -> bool {
+  if let PointerEvent::Up { button, .. } = event {
+    let captured = STATE.with(|s| {
+      let mut st = s.borrow_mut();
+      let (_, id) = st.button_capture.filter(|(held, _)| *held == button)?;
+      st.button_capture = None;
+      st.regions.iter().rev().find(|r| r.id == id).cloned()
+    });
+    if let Some(region) = captured {
+      let handled = (region.handler)(&event, region.rect);
+      wake();
+      return handled;
+    }
+  }
+  let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
+  for region in regions.iter().rev() {
+    if region.rect.contains(pos) && (region.handler)(&event, region.rect) {
+      if let PointerEvent::Down { button, .. } = event {
+        STATE.with(|s| s.borrow_mut().button_capture = Some((button, region.id)));
+      }
+      wake();
+      return true;
+    }
+  }
+  false
+}
+
+fn handle_scroll(event: PointerEvent) -> bool {
+  let Some(pos) = event.position() else { return false };
   let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
   for region in regions.iter().rev() {
     if region.rect.contains(pos) && (region.handler)(&event, region.rect) {
@@ -497,23 +537,10 @@ fn deliver_other_button(event: PointerEvent, pos: Offset) -> bool {
   false
 }
 
-fn handle_scroll(pos: Offset, delta_y: f32) -> bool {
-  let regions: Vec<PointerRegion> = STATE.with(|s| s.borrow().regions.clone());
-  for region in regions.iter().rev() {
-    if region.rect.contains(pos)
-      && (region.handler)(&PointerEvent::Scroll { pos, delta_y }, region.rect)
-    {
-      wake();
-      return true;
-    }
-  }
-  false
-}
-
 fn handle_leave() -> bool {
   // A pressed (captured) pointer keeps sending moves and its release from outside the
   // window, so a drag can leave it; otherwise the pointer is gone, and so is any drag.
-  if STATE.with(|s| s.borrow().captured_region.is_some()) {
+  if STATE.with(|s| s.borrow().captured_id().is_some()) {
     return false;
   }
   crate::drag::cancel();
@@ -723,7 +750,14 @@ struct GestureState {
   hovered: bool,
   /// Pointer position at the press or the last drag update.
   last: Offset,
+  /// When and where the last tap ended, to spot a double tap.
+  last_tap: Option<(web_time::Instant, Offset)>,
 }
+
+/// Longest gap between the taps of a double tap / double click.
+pub const DOUBLE_TAP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(350);
+/// Farthest the second tap of a double tap may land from the first, in logical pixels.
+pub const DOUBLE_TAP_SLOP: f32 = 4.0;
 
 /// Detects pointer taps, hover, drags and scrolling on its `child` (Flutter's `GestureDetector`).
 #[derive(Widget)]
@@ -731,6 +765,10 @@ struct GestureState {
 pub struct GestureDetector {
   #[widget(optional)]
   pub on_tap: Option<Callback>,
+  /// A second tap within [`DOUBLE_TAP_TIMEOUT`] and [`DOUBLE_TAP_SLOP`] of the first (a double
+  /// click). `on_tap` still runs for both taps.
+  #[widget(optional)]
+  pub on_double_tap: Option<Callback>,
   #[widget(optional)]
   pub on_hover: Option<ValueChanged<bool>>,
   /// Pointer movement since the last update, while the primary button is held after a
@@ -759,6 +797,7 @@ impl Element for GestureDetector {
       *st.region_id.get_or_insert_with(alloc_region_id)
     };
     let on_tap = self.on_tap.clone();
+    let on_double_tap = self.on_double_tap.clone();
     let on_hover = self.on_hover.clone();
     let on_drag = self.on_drag.clone();
     let on_scroll = self.on_scroll.clone();
@@ -771,7 +810,7 @@ impl Element for GestureDetector {
       Rc::new(move |ev: &PointerEvent, rect: Rect| match ev {
         ev if ev.is_primary_down().is_some() => {
           let pos = ev.is_primary_down().unwrap();
-          if on_tap.is_some() || on_drag.is_some() {
+          if on_tap.is_some() || on_double_tap.is_some() || on_drag.is_some() {
             let mut st = state_cb.borrow_mut();
             st.pressed = true;
             st.last = pos;
@@ -785,6 +824,16 @@ impl Element for GestureDetector {
           let was_pressed = std::mem::replace(&mut state_cb.borrow_mut().pressed, false);
           if was_pressed && rect.contains(pos) {
             if let Some(cb) = &on_tap {
+              cb.call();
+            }
+            let now = web_time::Instant::now();
+            let prev = state_cb.borrow_mut().last_tap.replace((now, pos));
+            let double = prev.is_some_and(|(at, p)| {
+              now.duration_since(at) <= DOUBLE_TAP_TIMEOUT
+                && (pos.x - p.x).hypot(pos.y - p.y) <= DOUBLE_TAP_SLOP
+            });
+            if double && let Some(cb) = &on_double_tap {
+              state_cb.borrow_mut().last_tap = None;
               cb.call();
             }
             true

@@ -692,7 +692,12 @@ impl ScrollController {
     };
     let mut st = self.inner.borrow_mut();
     match *ev {
-      PointerEvent::Scroll { delta_y, .. } => {
+      PointerEvent::Scroll { delta_x, delta_y, .. } => {
+        // A horizontal view takes sideways deltas, and a plain wheel's vertical ones.
+        let delta_y = match axis {
+          Axis::Horizontal if delta_x != 0.0 => delta_x,
+          _ => delta_y,
+        };
         st.velocity = 0.0;
         st.last_tick = None;
         st.anim = None;
